@@ -5,6 +5,8 @@ readonly photography_app_root="/home/rohit/photography-portfolio-platform-app"
 readonly photography_app_config_root="/home/rohit/.config/opencode/photography-portfolio-platform-app"
 readonly photography_runtime_supervisor="/home/rohit/.local/bin/photography-runtime-supervisor"
 readonly photography_runtime_state_root="/home/rohit/.local/state/opencode-photography-app/runtime-supervisor"
+readonly photography_opencode="/home/rohit/.npm-global/bin/opencode"
+readonly photography_opencode_version="1.18.10"
 
 if [[ ! -d "${photography_app_root}/.git" ]]; then
   echo "Implementation repository is not initialized: ${photography_app_root}" >&2
@@ -16,10 +18,16 @@ if [[ ! -x "${photography_runtime_supervisor}" ]]; then
   exit 1
 fi
 
+if [[ ! -x "${photography_opencode}" ]] || [[ "$("${photography_opencode}" --version)" != "${photography_opencode_version}" ]]; then
+  echo "OpenCode ${photography_opencode_version} is required at ${photography_opencode}" >&2
+  exit 1
+fi
+
+export PHOTOGRAPHY_OPENCODE_SESSION=1
 export OPENCODE_CONFIG="${photography_app_config_root}/opencode.json"
 export OPENCODE_CONFIG_DIR="${photography_app_config_root}"
 export OPENCODE_ENABLE_EXA=1
-export PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE="high-confidence-auto-term"
+export PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE="${PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE:-alert-only}"
 export PHOTOGRAPHY_RUNTIME_SUPERVISOR_STATE="${photography_runtime_state_root}/opencode-$$.json"
 
 cd "${photography_app_root}"
@@ -32,4 +40,4 @@ setsid "${photography_runtime_supervisor}" monitor \
   --state "${PHOTOGRAPHY_RUNTIME_SUPERVISOR_STATE}" \
   </dev/null >/dev/null 2>&1 &
 
-exec /home/rohit/.npm-global/bin/opencode "$@"
+exec "${photography_opencode}" "$@"

@@ -203,26 +203,19 @@ function validateConfig() {
       ]) {
         record(yaml.includes(denial), "orchestrator prohibited operation remains denied", denial);
       }
-      record(!yaml.includes('"photography-ticket-delivery complete *": allow'), "orchestrator delegates guarded completion");
+      record(yaml.includes('"photography-ticket-delivery complete*": deny'), "completion requires the owner terminal");
       record(yaml.includes('"photography-ticket-delivery amend *": allow'), "orchestrator can append guarded post-publication amendments");
-      for (const exception of [
-        '"git commit -m \\"integration-02: synchronize backend into frontend for AUTH-02\\"": allow',
-        '"git push --set-upstream origin INTEGRATION/backend-into-frontend-for-auth-02": allow',
-        '"gh pr create --repo Rohit22014/photography-portfolio-platform-app --draft --base frontend --head INTEGRATION/backend-into-frontend-for-auth-02 *": allow',
-        '"gh issue comment 10 --repo Rohit22014/photography-portfolio-platform-app *": allow',
-      ]) {
-        record(yaml.includes(exception), "orchestrator has exact AUTH-02 integration publication exception", exception);
-      }
       record(yaml.includes('"gh pr checks *": allow'), "orchestrator can poll read-only PR checks");
       record(yaml.includes('"photography-runtime-supervisor status*": allow'), "orchestrator can inspect runtime supervisor");
-      for (const approval of [
-        '"gh issue comment*": ask',
-        '"gh issue close*": ask',
-        '"gh pr create*": ask',
-        '"gh pr close*": ask',
-        '"gh project item-edit*": ask',
+      for (const command of [
+        '"gh *": deny',
+        '"gh issue comment*": deny',
+        '"gh issue close*": deny',
+        '"gh pr create*": deny',
+        '"gh pr close*": deny',
+        '"gh project item-edit*": deny',
       ]) {
-        record(yaml.includes(approval), "orchestrator high-level GitHub mutation requires approval", approval);
+        record(yaml.includes(command), "orchestrator direct GitHub mutation is denied", command);
       }
     } else {
       record(/^\s{2}task:\s*deny\s*$/m.test(yaml), name + " cannot delegate");
@@ -282,13 +275,9 @@ function validateConfig() {
         record(!/^\s{2}websearch:\s*allow\s*$/m.test(yaml), "post-merge coordinator cannot websearch around CLI controls");
         record(yaml.includes('"gh *": deny'), "post-merge coordinator denies unlisted GitHub CLI commands");
         record(yaml.includes('"gh api *": deny'), "post-merge coordinator denies gh api");
-        for (const command of [
-          '"gh pr ready *": allow',
-          '"gh pr merge *": allow',
-          '"photography-ticket-delivery complete *": allow',
-        ]) {
-          record(yaml.includes(command), "post-merge coordinator has narrow approved mutation", command);
-        }
+        record(yaml.includes('"photography-ticket-delivery complete*": deny'), "coordinator cannot invoke owner completion");
+        record(!yaml.includes('"gh pr merge *": allow'), "coordinator cannot invoke merge");
+        record(!yaml.includes('"gh pr ready *": allow'), "coordinator cannot mark a PR ready");
         for (const command of [
           '"gh issue view *": allow',
           '"gh pr view *": allow',
@@ -298,10 +287,9 @@ function validateConfig() {
           record(yaml.includes(command), "post-merge coordinator uses high-level CLI evidence", command);
         }
         for (const requirement of [
-          "explicit approval",
+          "the owner can run the completion command",
           "exact accepted SHA",
-          "Session-level `--auto` is permitted",
-          "branch and worktree remain",
+          "branch and\nworktree remain",
           "Do not create a branch or worktree",
         ]) {
           record(body.includes(requirement), "post-merge coordinator enforces approval and retention", requirement);
@@ -365,15 +353,27 @@ function validateConfig() {
       "dedicated wrapper enables Exa WebSearch",
     );
     const wrapper = read(opencodeWrapper);
-    record(wrapper.includes('PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE="high-confidence-auto-term"'), "wrapper selects high-confidence automatic termination mode");
+    record(wrapper.includes("PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE:-alert-only"), "wrapper defaults to alert-only monitoring");
+    const lockPath = join(CONFIG_ROOT, "package-lock.json");
+    record(existsSync(lockPath), "npm dependency lock is installed");
+    const supportedVersion = wrapper.match(/photography_opencode_version="([^"]+)"/)?.[1];
+    if (existsSync(lockPath)) {
+      try {
+        const lock = JSON.parse(read(lockPath));
+        record(Boolean(supportedVersion) && lock.packages?.["node_modules/@opencode-ai/plugin"]?.version === supportedVersion,
+          "supported OpenCode CLI and locked plugin versions agree");
+      } catch (error) {
+        record(false, "npm dependency lock parses", error.message);
+      }
+    }
     record(wrapper.includes('setsid "${photography_runtime_supervisor}" monitor'), "wrapper launches detached runtime supervisor");
     record(!wrapper.includes('"--auto is prohibited for the guarded photography workflow"'), "wrapper accepts owner-authorized auto mode");
-    record(wrapper.includes('exec /home/rohit/.npm-global/bin/opencode "$@"'), "wrapper preserves OpenCode PID through exec");
+    record(wrapper.includes('exec "${photography_opencode}" "$@"'), "wrapper preserves OpenCode PID through exec");
   }
   record(existsSync(RUNTIME_SUPERVISOR), "runtime supervisor exists", RUNTIME_SUPERVISOR);
   if (existsSync(RUNTIME_SUPERVISOR)) {
     const supervisor = read(RUNTIME_SUPERVISOR);
-    record(supervisor.includes('"mode": "high-confidence-auto-term"'), "runtime supervisor records automatic mode");
+    record(supervisor.includes('if state["mode"] == AUTO_TERM:'), "runtime supervisor signals only when auto termination is enabled");
     record(supervisor.includes("def high_confidence_proof("), "runtime supervisor requires deterministic proof");
     record(supervisor.includes("def select_verifier_processes("), "runtime supervisor selects executable verifier leaves over shell wrappers");
     record(supervisor.includes("def revalidate_exact_verifier("), "runtime supervisor revalidates exact verifier identity");
@@ -389,6 +389,8 @@ function validateConfig() {
   if (existsSync(deliveryHelper)) {
     const helper = read(deliveryHelper);
     record(/subparsers\.add_parser\(\s*["']amend["']/s.test(helper), "delivery helper exposes append-only amend command");
+    record(helper.includes('"--match-head-commit", args.commit'), "delivery helper requires the accepted GitHub PR head at merge");
+    record(helper.includes("sys.stdin.isatty()"), "delivery helper requires an interactive owner terminal");
     record(helper.includes("validate_amendment_chain"), "delivery helper validates append-only amendment history");
     record(helper.includes("Post-publication amendment changed the acceptance-evidence blob"), "delivery helper preserves exact evidence blobs across amendments");
     record(!/["']gh["']\s*,\s*["']api["']/s.test(helper), "delivery helper excludes gh api");
@@ -492,6 +494,8 @@ function configurationHash() {
     join(CONFIG_ROOT, "opencode.json"),
     join(CONFIG_ROOT, "AGENTS.md"),
     join(CONFIG_ROOT, "WORKFLOW.md"),
+    join(CONFIG_ROOT, "package.json"),
+    join(CONFIG_ROOT, "package-lock.json"),
     "/home/rohit/.local/bin/opencode-photography-app",
     RUNTIME_SUPERVISOR,
     "/home/rohit/.local/bin/photography-ticket-delivery",

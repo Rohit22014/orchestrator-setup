@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib.machinery
 import importlib.util
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 HELPER = Path(__file__).parents[1] / "bin" / "photography-ticket-delivery"
@@ -176,6 +178,106 @@ class AmendmentDeltaTests(unittest.TestCase):
             delivery.commit_blob_oid(self.base, "evidence.md"),
             delivery.commit_blob_oid(amended, "evidence.md"),
         )
+
+
+class DeliveryTransitionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sha = "a" * 40
+        self.branch = "MEDIA-03/example"
+        self.state = {
+            "pull_request_number": 2,
+            "pull_request_url": "https://example.test/pull/2",
+            "base": "backend",
+            "branch": self.branch,
+        }
+        self.args = argparse.Namespace(
+            pr=2, commit=self.sha, issue=17, ticket="MEDIA-03", base="backend"
+        )
+        self.draft = {
+            "number": 2,
+            "url": self.state["pull_request_url"],
+            "baseRefName": "backend",
+            "headRefName": self.branch,
+            "headRefOid": self.sha,
+            "state": "OPEN",
+            "isDraft": True,
+            "mergeStateStatus": "DRAFT",
+        }
+
+    def test_owner_confirmation_rejects_an_opencode_session(self) -> None:
+        with patch.dict(delivery.os.environ, {"PHOTOGRAPHY_OPENCODE_SESSION": "1"}):
+            with self.assertRaisesRegex(delivery.DeliveryError, "interactive terminal"):
+                delivery.require_owner_confirmation(self.args)
+
+    def test_owner_confirmation_rejects_a_mismatched_sha(self) -> None:
+        wrong = f"MERGE AND COMPLETE MEDIA-03 #17 PR #2 {'b' * 40}"
+        with (
+            patch.dict(delivery.os.environ, {"PHOTOGRAPHY_OPENCODE_SESSION": ""}),
+            patch.object(delivery.sys.stdin, "isatty", return_value=True),
+            patch("builtins.input", return_value=wrong),
+            patch("builtins.print"),
+        ):
+            with self.assertRaisesRegex(delivery.DeliveryError, "did not match"):
+                delivery.require_owner_confirmation(self.args)
+
+    def test_merge_requires_same_head_after_marking_ready(self) -> None:
+        changed = dict(self.draft, headRefOid="b" * 40, isDraft=False, mergeStateStatus="CLEAN")
+        with (
+            patch.object(delivery, "json_output", side_effect=[self.draft, changed]),
+            patch.object(delivery, "exact_evidence_comment"),
+            patch.object(delivery, "run") as run,
+        ):
+            with self.assertRaisesRegex(delivery.DeliveryError, "merge status changed"):
+                delivery.merge_accepted_pull_request(self.state, self.args)
+        run.assert_called_once_with(["gh", "pr", "ready", "2", "--repo", delivery.APP_SLUG])
+
+    def test_merge_command_requires_accepted_sha_on_server(self) -> None:
+        ready = dict(self.draft, isDraft=False, mergeStateStatus="CLEAN")
+        with (
+            patch.object(delivery, "json_output", side_effect=[self.draft, ready]),
+            patch.object(delivery, "exact_evidence_comment"),
+            patch.object(delivery, "run") as run,
+        ):
+            delivery.merge_accepted_pull_request(self.state, self.args)
+        self.assertEqual(
+            run.call_args.args[0],
+            ["gh", "pr", "merge", "2", "--repo", delivery.APP_SLUG,
+             "--merge", "--match-head-commit", self.sha],
+        )
+
+    def test_interrupted_push_reuses_the_published_sha(self) -> None:
+        with (
+            patch.object(delivery, "ensure_origin"),
+            patch.object(delivery, "remote_branch_sha", side_effect=[None, self.sha]),
+            patch.object(delivery, "is_ancestor", return_value=True),
+            patch.object(delivery, "run", side_effect=delivery.DeliveryError("transport lost")) as run,
+        ):
+            with self.assertRaisesRegex(delivery.DeliveryError, "transport lost"):
+                delivery.push_branch(self.branch, self.sha)
+            delivery.push_branch(self.branch, self.sha)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-1], f"{self.sha}:refs/heads/{self.branch}")
+
+    def test_push_uses_accepted_sha_even_if_head_moves(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worktree = root / "work"
+            remote = root / "remote.git"
+            git(root, "init", "--bare", str(remote))
+            git(root, "init", "-b", self.branch, str(worktree))
+            git(worktree, "config", "user.name", "Delivery test")
+            git(worktree, "config", "user.email", "delivery@example.test")
+            git(worktree, "remote", "add", "origin", str(remote))
+            git(worktree, "commit", "--allow-empty", "-m", "Accepted")
+            accepted = git(worktree, "rev-parse", "HEAD")
+            git(worktree, "commit", "--allow-empty", "-m", "Unaccepted")
+
+            with patch.object(delivery, "APP_REPO", worktree), patch.object(delivery, "ensure_origin"):
+                delivery.push_branch(self.branch, accepted)
+
+            self.assertEqual(git(remote, "rev-parse", f"refs/heads/{self.branch}"), accepted)
+            self.assertEqual(git(worktree, "rev-parse", "--abbrev-ref", "@{upstream}"),
+                             f"origin/{self.branch}")
 
 
 class ParserTests(unittest.TestCase):

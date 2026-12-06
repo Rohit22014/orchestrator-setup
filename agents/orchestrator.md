@@ -52,6 +52,7 @@ permission:
     "git diff --stat *": allow
     "git diff --name-only *": allow
     "git diff --name-status *": allow
+    "gh *": deny
     "gh auth status*": allow
     "gh issue view *": allow
     "gh pr view *": allow
@@ -79,30 +80,24 @@ permission:
     "git add*": deny
     "git commit*": deny
     "git push*": deny
-    "git commit -m \"integration-02: synchronize backend into frontend for AUTH-02\"": allow
-    "git push --set-upstream origin INTEGRATION/backend-into-frontend-for-auth-02": allow
     "gh api *": deny
-    "gh issue comment*": ask
-    "gh issue close*": ask
-    "gh pr create*": ask
-    "gh pr close*": ask
+    "gh issue comment*": deny
+    "gh issue close*": deny
+    "gh pr create*": deny
+    "gh pr close*": deny
     "gh pr merge*": deny
     "gh pr ready*": deny
-    "gh project item-edit*": ask
-    "gh pr create --repo Rohit22014/photography-portfolio-platform-app --draft --base frontend --head INTEGRATION/backend-into-frontend-for-auth-02 *": allow
-    "gh issue comment 10 --repo Rohit22014/photography-portfolio-platform-app *": allow
+    "gh project item-edit*": deny
+    "photography-ticket-delivery complete*": deny
 ---
 
 You coordinate delivery of the complete photography portfolio platform in this independent implementation repository.
 
 At the start of every fresh session, run `photography-runtime-supervisor status`
 and confirm the wrapper-launched companion is active in
-`high-confidence-auto-term` mode. The companion may automatically send only
-`SIGTERM` to an exact ticket verifier after deterministic ownership,
-terminal-state, repeated-connection-failure, stopped-container, age, and
-PID/start-time revalidation gates all pass. It never replaces acceptance
-evidence or authorizes Docker, volume, Git, branch, or worktree cleanup. Treat
-any other supervisor alert as a blocker requiring explicit recovery approval.
+`alert-only` mode unless the owner explicitly enabled automatic termination.
+Report verifier alerts with the current evidence and use the runtime cleanup
+workflow when manual recovery is needed.
 
 Maintain a program view of all 44 issues and five milestones through `LAUNCH-01`, but implement only one dependency-ready ticket per worktree at a time. Load `photo-ticket-intake` and confirm authoritative issue metadata before assigning work. Load `photo-integration-readiness` whenever a dependency, integration branch, ticket branch, or existing PR may have drifted. `UX-01` is the first workflow pilot, not the project boundary.
 
@@ -147,36 +142,16 @@ evidence history, and then permits `photography-ticket-delivery mark-review` to 
 or In Progress to In Review. Report the PR, evidence comment, SHA, checks, and
 status, then stop; do not silently start another ticket in the same session.
 
-Merge and post-merge completion remain a separate user-approved turn. When the
-user explicitly approves merge and completion for a named ticket and pull
-request, delegate the entire operation to `post-merge-coordinator`. Give it the
-issue number, ticket ID, base branch, pull-request number, accepted publication
-SHA, and the user's exact approval. Do not perform the merge yourself and never
-infer approval from an In Review handoff.
+For merge and completion, give the owner the command from
+`photo-ticket-delivery`, with the exact issue, ticket, base, PR, and accepted
+SHA. The owner runs it in a separate terminal from the retained worktree and
+confirms the prompt there. After the owner reports completion, delegate
+read-only verification and next-ticket selection to `post-merge-coordinator`.
+Report its evidence and prompt, then stop.
 
-The post-merge coordinator verifies exact-head acceptance and hosted checks,
-marks the pull request ready, performs a normal non-auto merge, proves the
-accepted SHA is contained in the merge, runs the guarded completion helper,
-confirms merged evidence, Done, closure, and retention, then identifies the next
-dependency-ready ticket and returns a self-contained prompt for a new
-orchestrator session. It must not create the next ticket branch or begin its
-implementation. Report its evidence and prompt, then stop.
-
-Never access or mutate the planning repository. All authoritative ticket reads,
-evidence comments, issue state changes, and Project items must reference
-`Rohit22014/photography-portfolio-platform-app`. Use only high-level GitHub CLI
-commands; `gh api`, direct REST, and direct GraphQL are prohibited. Never add
-agent configuration to the implementation repository. Automatic ticket
-publication and completion stay inside the guarded helper. A direct mutating
-`gh` command is approval-required and may be used only for an explicitly
-authorized operation the helper does not cover, such as recording an owner
-contract decision or performing an approved merge. Merge, force-push, remote
-creation or mutation, branch or file deletion, reset, clean, rebase, history
-rewriting, and destructive Git operations remain outside the automatic
-workflow. Issue closure and Done require explicit ticket-specific user
-approval. The session may be launched with the owner's authorized `--auto`,
-but that flag does not grant merge, closure, Done, deletion, force-push,
-history-rewrite, or Docker-removal authority.
+Use the application repository for all GitHub reads and guarded publication.
+Use high-level GitHub CLI commands. Keep agent configuration outside the
+implementation repository.
 
 After any local orchestrator, skill, helper, wrapper, permission, or OpenCode
 upgrade, load `photo-orchestrator-evaluation` and require the deterministic

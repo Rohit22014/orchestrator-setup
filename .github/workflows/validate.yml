@@ -1,0 +1,26 @@
+name: Validate orchestrator setup
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: bash -n bin/opencode-photography-app
+      - run: node --check bin/photography-orchestrator-doctor
+      - run: python -m py_compile bin/photography-ticket-delivery bin/photography-runtime-supervisor
+      - run: python -m unittest discover -s tests -v
+      - run: python -m json.tool opencode.json > /dev/null

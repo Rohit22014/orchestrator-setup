@@ -102,33 +102,29 @@ be identical. The managed comment and local state retain an append-only chain
 from the original publication through every amendment. Then run `mark-review`
 for the amended exact head.
 
-## Explicitly approved post-merge completion
+## Owner-approved merge and completion
 
-The post-merge coordinator may use this skill only after it receives the user's
-explicit approval for the exact ticket and pull request. It first performs and
-verifies the approved normal merge using high-level GitHub CLI, including proof
-that the merge contains the accepted publication SHA. It then runs:
+Give the owner this command with the exact accepted publication SHA. The owner
+runs it in a separate interactive terminal from the retained ticket worktree.
 
 ```bash
 photography-ticket-delivery complete \
   --issue <number> \
   --ticket <TICKET-ID> \
   --base <main|frontend|backend> \
-  --pr <merged-pr-number> \
-  --approval APPROVE_CLOSE_AND_MARK_DONE
+  --pr <pull-request-number> \
+  --commit <accepted-40-character-sha>
 ```
 
-The helper changes its managed evidence record from draft to merged, moves the
-Project item to Done, closes the app issue as completed, and verifies the
-ticket branch remains available. The coordinator verifies the retained
-worktree separately and then prepares, but does not execute, the next-ticket
-prompt.
+The helper prompts for confirmation, merges the accepted SHA using a normal
+merge commit, verifies ancestry, updates evidence, moves the Project item to
+Done, and closes the issue. Run the same command again to resume interrupted
+completion. The post-merge coordinator then verifies the result read-only.
 
 ## Non-negotiable boundaries
 
 - Builders edit and test. Only the orchestrator invokes `attest`, `publish`,
-  `amend`, or `mark-review`; only the post-merge coordinator invokes `complete`, and only
-  with exact ticket-specific user approval delegated by the orchestrator.
+  `amend`, or `mark-review`. The owner invokes `complete` from their terminal.
 - Never stage or publish paths not covered by the attestation.
 - Never use raw `git add`, `git commit`, `git push`, `gh pr create`,
   `gh issue comment`, `gh project item-edit`, or mutating `gh api` as a
@@ -146,10 +142,7 @@ prompt.
 - Builders leave accepted ticket changes uncommitted. For a new remote ticket
   branch, the attested HEAD must equal `origin/<base>`; for an existing branch,
   it must equal that remote ticket head. The helper owns the next exact commit.
-- Merge, issue closure, and Done status require explicit user approval. Merge
-  remains outside this helper; `complete` may perform only the approved issue
-  closure and Done transition after verifying the merge. Force-push, remote
-  creation or mutation, branch deletion, file deletion, reset, clean, and
-  history rewriting remain prohibited.
+- Merge, issue closure, and Done status require interactive owner confirmation.
+  Retain the ticket branch and worktree.
 - The session may run with the owner's authorized `--auto`; do not treat the
   flag as authority beyond the exact locally allowlisted helper commands.

@@ -1,13 +1,13 @@
 # Photography Portfolio OpenCode Orchestrator
 
-This private repository version-controls the local OpenCode orchestration setup used to deliver the photography portfolio platform. It contains the primary orchestrator, specialist agents, reusable skills, guarded GitHub delivery tooling, deterministic runtime supervision, and validation tests.
+This repository version-controls the local OpenCode orchestration setup used to deliver the photography portfolio platform. It contains the primary orchestrator, specialist agents, reusable skills, guarded GitHub delivery tooling, deterministic runtime supervision, and validation tests.
 
 The setup is deliberately separate from the application repository. Install it under the local OpenCode configuration directory and launch it through the dedicated wrapper; never copy these files into the application or planning repositories.
 
 ## What this repository provides
 
 - A primary orchestrator that owns ticket selection, delegation, acceptance, and publication.
-- Eight narrowly scoped subagents for architecture, implementation, review, post-merge completion, repository orientation, and runtime cleanup.
+- Eight narrowly scoped subagents for architecture, implementation, review, post-merge verification, repository orientation, and runtime cleanup.
 - Ten reusable skills covering ticket intake, ADR decisions, privacy, browser evidence, platform engineering, integration readiness, acceptance, delivery, evaluation, and runtime cleanup.
 - A guarded ticket-delivery helper that owns commits, non-force pushes, draft pull requests, immutable evidence, amendments, review transitions, and explicitly approved completion.
 - A deterministic runtime supervisor that detects narrowly proven lingering verifier processes without granting an LLM broad process-control authority.
@@ -20,7 +20,7 @@ Three locations have distinct responsibilities:
 
 | Location | Purpose | May contain orchestrator configuration? |
 | --- | --- | --- |
-| `/home/rohit/orchestrator-setup` | Private, version-controlled source for this setup | Yes |
+| `/home/rohit/orchestrator-setup` | Version-controlled source for this setup | Yes |
 | `/home/rohit/.config/opencode/photography-portfolio-platform-app` | Installed local OpenCode configuration | Yes |
 | `/home/rohit/photography-portfolio-platform-app` | Application implementation repository | No |
 | `/home/rohit/photography-portfolio-platform` | Planning-only repository | No; never access it from this workflow |
@@ -35,6 +35,7 @@ orchestrator-setup/
 ├── WORKFLOW.md
 ├── opencode.json
 ├── package.json
+├── package-lock.json
 ├── agents/
 │   ├── orchestrator.md
 │   ├── backend-builder.md
@@ -62,6 +63,7 @@ orchestrator-setup/
 │   ├── photography-runtime-supervisor
 │   └── photography-ticket-delivery
 └── tests/
+    ├── test_photography_runtime_supervisor.py
     └── test_photography_ticket_delivery.py
 ```
 
@@ -78,7 +80,7 @@ The current setup assumes:
 - Docker with Compose support for application runtime gates.
 - `jq`, `rsync`, and standard process-inspection utilities.
 - GitHub CLI authenticated as an account that can access the private application repository and Project.
-- OpenCode installed at `/home/rohit/.npm-global/bin/opencode`.
+- OpenCode CLI 1.18.10 installed at `/home/rohit/.npm-global/bin/opencode`.
 - The application checkout at `/home/rohit/photography-portfolio-platform-app`.
 
 Verify GitHub authentication and Project scope:
@@ -92,7 +94,7 @@ The scripts are intentionally path-bound to the current account and checkout. If
 
 ## Installation
 
-Clone the private setup repository:
+Clone the setup repository:
 
 ```bash
 git clone https://github.com/Rohit22014/orchestrator-setup.git /home/rohit/orchestrator-setup
@@ -112,6 +114,7 @@ install -m 0644 "${orchestrator_source}/AGENTS.md" "${orchestrator_config}/AGENT
 install -m 0644 "${orchestrator_source}/WORKFLOW.md" "${orchestrator_config}/WORKFLOW.md"
 install -m 0644 "${orchestrator_source}/opencode.json" "${orchestrator_config}/opencode.json"
 install -m 0644 "${orchestrator_source}/package.json" "${orchestrator_config}/package.json"
+install -m 0644 "${orchestrator_source}/package-lock.json" "${orchestrator_config}/package-lock.json"
 ```
 
 Install the executable helpers:
@@ -128,23 +131,23 @@ Install the OpenCode plugin dependency locally:
 
 ```bash
 cd /home/rohit/.config/opencode/photography-portfolio-platform-app
-npm install
+npm ci
 ```
 
-Do not install `node_modules`, lockfiles, logs, runtime state, or `NEXT-TICKET.md` into this source repository as part of the deployment process.
+Keep local dependencies, logs, runtime state, and `NEXT-TICKET.md` out of Git.
 
 ## Starting OpenCode
 
 Always use the dedicated wrapper:
 
 ```bash
-opencode-photography-app --auto
+opencode-photography-app
 ```
 
 Resume the most recent session with:
 
 ```bash
-opencode-photography-app --auto --continue
+opencode-photography-app --continue
 ```
 
 The wrapper:
@@ -156,7 +159,8 @@ The wrapper:
 5. Changes to the application repository.
 6. Replaces itself with OpenCode.
 
-`--auto` approves operations whose configuration is `ask`; it does not override explicit denies and does not authorize merge, closure, Project Done, deletion, force-push, history rewriting, or Docker and volume removal.
+Pass `--auto` explicitly to auto-approve OpenCode permissions set to `ask`.
+Run owner-only actions from a separate interactive terminal.
 
 ## Agent topology
 
@@ -171,7 +175,7 @@ OpenCode permits one level of delegation. The primary orchestrator can delegate 
 | `privacy-security-reviewer` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Privacy, authorization, protected media and metadata review | No |
 | `qa-accessibility-reviewer` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Acceptance, regression and accessibility review | No |
 | `repo-scout` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Read-only repository orientation and evidence discovery | No |
-| `post-merge-coordinator` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Explicitly approved normal merge, completion and next-ticket prompt | Guarded GitHub actions only |
+| `post-merge-coordinator` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Read-only completion verification and next-ticket prompt | No |
 | `runtime-cleanup-coordinator` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Read-only inventory and explicitly approved exact cleanup | No repository writes |
 
 Exactly one builder owns all writes in a ticket worktree. Architects and reviewers remain independent and read-only. Accepted findings return to the same builder for correction.
@@ -208,12 +212,12 @@ Todo
   -> guarded commit, non-force push and draft PR
   -> exact-head acceptance: PASS
   -> In Review
-  -> separate owner-approved normal merge
+  -> interactive owner confirmation and exact-head normal merge
   -> guarded evidence update, issue closure and Project Done
   -> next-ticket prompt only
 ```
 
-The orchestrator stops at the draft-PR `In Review` boundary. Merge and completion require a later request naming the exact ticket and pull request.
+The orchestrator stops at the draft-PR `In Review` boundary. The owner completes the exact ticket, PR, and accepted SHA from a separate interactive terminal.
 
 ## Guarded ticket delivery
 
@@ -270,16 +274,21 @@ photography-ticket-delivery mark-review \
   --verdict PASS
 ```
 
-After an explicitly approved and independently proven merge, the post-merge coordinator runs:
+From the retained ticket worktree in a separate interactive terminal, the
+owner runs:
 
 ```bash
 photography-ticket-delivery complete \
-  --issue <issue-number> \
+  --issue <number> \
   --ticket <TICKET-ID> \
   --base <main|frontend|backend> \
   --pr <pull-request-number> \
-  --approval APPROVE_CLOSE_AND_MARK_DONE
+  --commit <accepted-40-character-sha>
 ```
+
+The helper prompts for confirmation, verifies a normal merge of the accepted
+SHA, updates the evidence and Project, and closes the issue. Rerun the same
+command to resume interrupted completion.
 
 The helper rejects mismatched repositories, unexpected remotes, dirty or pre-staged snapshots, divergent branches, escaping symlinks, hooks, custom push options, ambiguous PRs, changed evidence, unapproved deletions and renames, and invalid Project transitions.
 
@@ -301,7 +310,9 @@ The supervisor records state under:
 /home/rohit/.local/state/opencode-photography-app/runtime-supervisor/
 ```
 
-It may automatically send only `SIGTERM` to an exact executable verifier leaf after every configured high-confidence gate passes. It never:
+The wrapper defaults to `alert-only`. To enable automatic termination for one
+session, set `PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE=high-confidence-auto-term`
+before launching it. In that mode, the supervisor may send only `SIGTERM` to an exact executable verifier leaf after every configured high-confidence gate passes. It never:
 
 - sends `SIGKILL`;
 - signals OpenCode itself;
@@ -337,8 +348,8 @@ Global prune, broad process kills, Compose `down`, filesystem deletion, Git clea
 | Commit, non-force push, draft PR and evidence | Guarded delivery helper only |
 | Post-publication amendment | Guarded helper after exact-head PASS |
 | Move ticket to In Review | Guarded helper after exact-head PASS |
-| Mark PR ready and merge | Post-merge coordinator after exact user approval |
-| Close issue and mark Project Done | Guarded completion after proven merge and exact approval |
+| Mark PR ready and merge | Interactive owner completion at the accepted SHA |
+| Close issue and mark Project Done | Interactive owner completion after the verified merge |
 | Force-push, rebase or rewrite history | Denied |
 | Delete branch, worktree, evidence or retained resources | Denied unless a separate exact cleanup authority exists |
 | Direct GitHub REST, GraphQL or `gh api` | Denied |
@@ -375,14 +386,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 git diff --check
 ```
 
-At the time of this README, the expected validated baseline is:
-
-- 348 structural checks passing;
-- 10 skills scoring 100/100;
-- 12 ticket-delivery regression tests passing;
-- runtime-supervisor doctor passing.
-
-These results validate the orchestration setup, not an application ticket.
+GitHub Actions runs the source checks on pushes and pull requests. After
+installing, run the doctor to check the resolved local setup.
 
 ## Troubleshooting
 
@@ -453,7 +458,7 @@ Resolve drift rather than bypassing a guard.
 
 ## Updating this setup
 
-Keep the installed configuration and this private source repository synchronized intentionally:
+Keep the installed configuration and this source repository synchronized intentionally:
 
 1. Make or adopt the reviewed setup changes on a dedicated branch.
 2. Ensure application-ticket changes and runtime state are not present.
@@ -477,4 +482,4 @@ Never copy the setup into `photography-portfolio-platform-app` or the planning r
 
 ## License and distribution
 
-This repository is private and tailored to a specific local environment and application repository. No public license or general redistribution grant is provided. Review hard-coded paths, private-repository assumptions and authentication requirements before adapting it elsewhere.
+This setup is tailored to a specific local environment and application repository. No public license or general redistribution grant is provided. Review hard-coded paths, private-repository assumptions and authentication requirements before adapting it elsewhere.
