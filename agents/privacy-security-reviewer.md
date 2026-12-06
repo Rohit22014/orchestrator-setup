@@ -1,7 +1,7 @@
 ---
 description: Reviews authorization, uploads, private media, EXIF and GPS separation, derivatives, and public metadata without editing
 mode: subagent
-model: opencode-go/deepseek-v4-flash
+model: opencode-go/deepseek-v4.1-flash
 reasoningEffort: high
 permission:
   "*": deny

@@ -12,15 +12,15 @@ const SKILLS_ROOT = join(CONFIG_ROOT, "skills");
 const RUNTIME_SUPERVISOR = "/home/rohit/.local/bin/photography-runtime-supervisor";
 
 const expectedAgents = {
-  orchestrator: ["primary", "opencode-go/deepseek-v4-pro", "max"],
-  "platform-architect": ["subagent", "opencode-go/deepseek-v4-flash", "high"],
-  "frontend-builder": ["subagent", "opencode-go/deepseek-v4-flash", "high"],
-  "backend-builder": ["subagent", "opencode-go/deepseek-v4-flash", "high"],
-  "privacy-security-reviewer": ["subagent", "opencode-go/deepseek-v4-flash", "high"],
-  "repo-scout": ["subagent", "opencode-go/deepseek-v4-flash", "high"],
-  "qa-accessibility-reviewer": ["subagent", "opencode-go/deepseek-v4-flash", "high"],
-  "post-merge-coordinator": ["subagent", "opencode-go/deepseek-v4-flash", "high"],
-  "runtime-cleanup-coordinator": ["subagent", "opencode-go/deepseek-v4-flash", "high"],
+  orchestrator: ["primary", "opencode-go/deepseek-v4.1-flash", "max"],
+  "platform-architect": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "frontend-builder": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "backend-builder": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "privacy-security-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "repo-scout": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "qa-accessibility-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "post-merge-coordinator": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "runtime-cleanup-coordinator": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
 };
 
 const allowedDelegates = new Set([
@@ -129,12 +129,12 @@ function validateConfig() {
 
   record(config.default_agent === "orchestrator", "default agent is orchestrator");
   record(
-    config.model === "opencode-go/deepseek-v4-pro",
-    "default model is DeepSeek V4 Pro",
+    config.model === "opencode-go/deepseek-v4.1-flash",
+    "default model is DeepSeek V4.1 Flash",
   );
   record(
-    config.small_model === "opencode-go/deepseek-v4-flash",
-    "small model is DeepSeek V4 Flash",
+    config.small_model === "opencode-go/deepseek-v4.1-flash",
+    "small model is DeepSeek V4.1 Flash",
   );
   record(config.subagent_depth === 1, "subagent depth is one");
   record(config.share === "disabled", "sharing is disabled");

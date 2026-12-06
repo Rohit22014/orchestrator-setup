@@ -1,7 +1,7 @@
 ---
 description: Inventories and cleans explicitly approved ticket-owned Docker and runtime resources without editing repositories
 mode: subagent
-model: opencode-go/deepseek-v4-flash
+model: opencode-go/deepseek-v4.1-flash
 reasoningEffort: high
 permission:
   "*": deny

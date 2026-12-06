@@ -168,15 +168,15 @@ OpenCode permits one level of delegation. The primary orchestrator can delegate 
 
 | Agent | Mode | Model | Reasoning | Responsibility | Writes? |
 | --- | --- | --- | --- | --- | --- |
-| `orchestrator` | Primary | `opencode-go/deepseek-v4-pro` | `max` | Ticket selection, decisions, delegation, acceptance, publication | Only guarded orchestration actions |
-| `platform-architect` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Architecture, boundaries, ADR and contract analysis | No |
-| `backend-builder` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Backend, data, media, platform implementation | Yes, sole writer when assigned |
-| `frontend-builder` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Web, UI, accessibility, SEO, Globe and lightbox implementation | Yes, sole writer when assigned |
-| `privacy-security-reviewer` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Privacy, authorization, protected media and metadata review | No |
-| `qa-accessibility-reviewer` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Acceptance, regression and accessibility review | No |
-| `repo-scout` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Read-only repository orientation and evidence discovery | No |
-| `post-merge-coordinator` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Read-only completion verification and next-ticket prompt | No |
-| `runtime-cleanup-coordinator` | Subagent | `opencode-go/deepseek-v4-flash` | `high` | Read-only inventory and explicitly approved exact cleanup | No repository writes |
+| `orchestrator` | Primary | `opencode-go/deepseek-v4.1-flash` | `max` | Ticket selection, decisions, delegation, acceptance, publication | Only guarded orchestration actions |
+| `platform-architect` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Architecture, boundaries, ADR and contract analysis | No |
+| `backend-builder` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Backend, data, media, platform implementation | Yes, sole writer when assigned |
+| `frontend-builder` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Web, UI, accessibility, SEO, Globe and lightbox implementation | Yes, sole writer when assigned |
+| `privacy-security-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Privacy, authorization, protected media and metadata review | No |
+| `qa-accessibility-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Acceptance, regression and accessibility review | No |
+| `repo-scout` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only repository orientation and evidence discovery | No |
+| `post-merge-coordinator` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only completion verification and next-ticket prompt | No |
+| `runtime-cleanup-coordinator` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only inventory and explicitly approved exact cleanup | No repository writes |
 
 Exactly one builder owns all writes in a ticket worktree. Architects and reviewers remain independent and read-only. Accepted findings return to the same builder for correction.
 

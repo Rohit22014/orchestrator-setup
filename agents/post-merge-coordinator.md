@@ -1,7 +1,7 @@
 ---
 description: Verifies the owner's ticket completion and prepares the next dependency-ready ticket prompt
 mode: subagent
-model: opencode-go/deepseek-v4-flash
+model: opencode-go/deepseek-v4.1-flash
 reasoningEffort: high
 permission:
   "*": deny

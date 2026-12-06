@@ -84,15 +84,15 @@ photography-orchestrator-doctor evaluate
 
 Confirm the resolved models:
 
-- `orchestrator`: `opencode-go/deepseek-v4-pro`, `max`
-- `platform-architect`: `opencode-go/deepseek-v4-flash`, `high`
-- `frontend-builder`: `opencode-go/deepseek-v4-flash`, `high`
-- `backend-builder`: `opencode-go/deepseek-v4-flash`, `high`
-- `privacy-security-reviewer`: `opencode-go/deepseek-v4-flash`, `high`
-- `repo-scout`: `opencode-go/deepseek-v4-flash`, `high`
-- `qa-accessibility-reviewer`: `opencode-go/deepseek-v4-flash`, `high`
-- `post-merge-coordinator`: `opencode-go/deepseek-v4-flash`, `high`
-- `runtime-cleanup-coordinator`: `opencode-go/deepseek-v4-flash`, `high`
+- `orchestrator`: `opencode-go/deepseek-v4.1-flash`, `max`
+- `platform-architect`: `opencode-go/deepseek-v4.1-flash`, `high`
+- `frontend-builder`: `opencode-go/deepseek-v4.1-flash`, `high`
+- `backend-builder`: `opencode-go/deepseek-v4.1-flash`, `high`
+- `privacy-security-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
+- `repo-scout`: `opencode-go/deepseek-v4.1-flash`, `high`
+- `qa-accessibility-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
+- `post-merge-coordinator`: `opencode-go/deepseek-v4.1-flash`, `high`
+- `runtime-cleanup-coordinator`: `opencode-go/deepseek-v4.1-flash`, `high`
 
 ## Permission expectations
 

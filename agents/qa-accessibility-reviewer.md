@@ -1,7 +1,7 @@
 ---
 description: Reviews tests, WCAG journeys, responsive states, regressions, privacy behavior, and acceptance evidence without editing
 mode: subagent
-model: opencode-go/deepseek-v4-flash
+model: opencode-go/deepseek-v4.1-flash
 reasoningEffort: high
 permission:
   "*": deny

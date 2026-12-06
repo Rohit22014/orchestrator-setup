@@ -1,7 +1,7 @@
 ---
 description: Defines package boundaries, contracts, privacy invariants, and implementation sequence without editing
 mode: subagent
-model: opencode-go/deepseek-v4-flash
+model: opencode-go/deepseek-v4.1-flash
 reasoningEffort: high
 permission:
   "*": deny

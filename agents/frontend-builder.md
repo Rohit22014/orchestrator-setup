@@ -1,7 +1,7 @@
 ---
 description: Implements one assigned web or UX ticket and runs focused verification
 mode: subagent
-model: opencode-go/deepseek-v4-flash
+model: opencode-go/deepseek-v4.1-flash
 reasoningEffort: high
 permission:
   edit: allow

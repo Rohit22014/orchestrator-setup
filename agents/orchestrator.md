@@ -1,7 +1,7 @@
 ---
 description: Coordinates full-program issue delivery, delegates implementation, and owns acceptance
 mode: primary
-model: opencode-go/deepseek-v4-pro
+model: opencode-go/deepseek-v4.1-flash
 reasoningEffort: max
 permission:
   edit: ask
