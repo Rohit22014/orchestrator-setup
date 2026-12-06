@@ -13,9 +13,8 @@ This file is intentionally outside the Git repository. It governs OpenCode sessi
   repository is `Rohit22014/photography-portfolio-platform-app`.
 - Do not access any external directory; the implementation repository contains the required handoff context.
 - Do not add `.opencode`, `opencode.json`, `AGENTS.md`, or other agent configuration to the repository.
-- Keep sharing disabled. The owner authorizes launching the dedicated wrapper
-  with `--auto`; it does not override explicit deny rules or replace any
-  ticket-specific approval required by this workflow.
+- Keep sharing disabled. The dedicated wrapper prompts on `ask` permissions
+  by default. The owner can opt into automatic approval with `--auto`.
 
 ## Issue-driven delivery
 
@@ -41,10 +40,9 @@ This file is intentionally outside the Git repository. It governs OpenCode sessi
     `PASS`; preserve the original publication and evidence history.
 17. Only an exact-head `PASS` lets the helper move Todo or In Progress to
     `In Review`. Report the handoff and stop before selecting another ticket.
-18. In a later turn with explicit approval for the exact ticket and pull
-    request, delegate merge, guarded completion, and next-ticket prompt creation
-    to `post-merge-coordinator`. It verifies the accepted SHA, retains the
-    branch and worktree, and never starts the next ticket.
+18. Give the owner the exact completion command from the delivery skill.
+    After the owner runs it in their terminal, delegate read-only verification
+    and next-ticket prompt creation to `post-merge-coordinator`.
 
 Run only one writing agent in a worktree. Separate frontend and backend writers require separate worktrees created from this implementation repository after an approved baseline commit and settled shared contracts.
 
@@ -56,7 +54,7 @@ Run only one writing agent in a worktree. Separate frontend and backend writers 
 - Never clean resources used by an active builder, verifier, OpenCode writer,
   or another worktree. Serialize cleanup after the affected run stops.
 - Every process signal and Docker removal remains approval-gated except the
-  wrapper-launched deterministic supervisor's narrow standing authorization to
+  wrapper-launched deterministic supervisor's narrow opt-in authority to
   send `SIGTERM` to an exact verifier after its high-confidence terminal,
   connection-failure, stopped-container, ancestry, worktree, age, and
   PID/start-time gates all pass. It never sends `SIGKILL` or mutates Docker.
@@ -81,25 +79,14 @@ Run only one writing agent in a worktree. Separate frontend and backend writers 
 - GitHub access uses high-level `gh` commands only. `gh api`, direct REST, and
   direct GraphQL are prohibited. The guarded helper also uses only high-level
   GitHub CLI commands.
-- Direct mutating `gh` commands remain approval-required and are limited to
-  explicitly authorized operations outside the helper's automatic ticket
-  workflow, such as owner decision comments or an approved merge.
-- The reviewed AUTH-02 cross-lane integration has one narrow publication
-  exception: the orchestrator may run only the exact approved integration-02
-  commit command and the exact non-force upstream push for
-  `INTEGRATION/backend-into-frontend-for-auth-02`. General commit and push
-  commands remain denied. The same exception permits only a draft PR from that
-  branch into `frontend`, read-only PR-check polling, and an AUTH-02 #10
-  readiness comment; it does not permit merge, closure, Done, or implementation.
+- Direct GitHub mutations are reserved for the owner's terminal. Any cross-lane
+  integration outside the ticket helper must be handled there.
 - Builders and reviewers never commit, push, create PRs, comment, or update
   Project fields. They return implementation and evidence to the orchestrator.
-- Merge, issue closure, `Done`, force-push, remote creation or mutation,
-  rebasing or rewriting shared history, branch deletion, and file deletion
-  require explicit user approval. After that approval, only the
-  `post-merge-coordinator` may mark the named PR ready, perform its normal
-  non-auto merge, and invoke the delivery helper's explicit ticket-specific
-  `complete` command. The helper closes the app issue and marks `Done`; neither
-  the agent nor helper deletes the retained branch or worktree.
+- The owner runs the delivery helper's interactive `complete` command for the
+  named issue, ticket, base, PR, and accepted SHA. The helper verifies the
+  exact-head normal merge before closing the issue and moving it to Done.
+  Keep the retained ticket branch and worktree available for verification.
 - Never configure or use the planning repository's remote here.
 - Never discard user changes with reset, clean, checkout, or restore.
 - Preserve unrelated or pre-existing worktree changes.
@@ -145,8 +132,8 @@ Run only one writing agent in a worktree. Separate frontend and backend writers 
 - `photo-acceptance-gate`: orchestrator, builder, and QA reviewer before
   publication and again against the exact published SHA.
 - `photo-ticket-delivery`: orchestrator for publication after
-  `READY_TO_PUBLISH` and exact-head `PASS`; post-merge coordinator for the
-  approval-gated `complete` command only.
+  `READY_TO_PUBLISH` and exact-head `PASS`; the owner runs interactive
+  `complete` from the retained worktree.
 - `photo-platform-engineering`: architect, builders, and reviewers for production engineering; load only applicable references.
 - `photo-integration-readiness`: orchestrator and scout before dependent work and publication.
 - `photo-orchestrator-evaluation`: orchestrator after local setup or OpenCode changes.

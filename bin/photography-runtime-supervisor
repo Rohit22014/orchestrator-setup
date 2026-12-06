@@ -10,6 +10,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -20,6 +21,8 @@ from typing import Any
 APP_ROOT = Path("/home/rohit/photography-portfolio-platform-app")
 STATE_ROOT = Path("/home/rohit/.local/state/opencode-photography-app/runtime-supervisor")
 SCHEMA_VERSION = 2
+ALERT_ONLY = "alert-only"
+AUTO_TERM = "high-confidence-auto-term"
 DEFAULT_INTERVAL_SECONDS = 10
 IDLE_ALERT_SECONDS = 5 * 60
 ABSOLUTE_ALERT_SECONDS = 20 * 60
@@ -28,11 +31,15 @@ COMPLETED_LINGER_SECONDS = 5 * 60
 LOG_TAIL_BYTES = 128 * 1024
 VERIFY_PATTERN = re.compile(r"scripts/verify-[^\s]*(?:runtime|compose)[^\s]*\.(?:mjs|js)\b")
 FAILURE_LINE_PATTERN = re.compile(r"(?:_FAILED|_BLOCKED|_EXCEEDED)\b")
-TERMINAL_SUCCESS_PATTERN = re.compile(
-    r"(?:_COMPREHENSIVE_PASSED|_LEAK_CHECK_PASS)\b"
-)
+TERMINAL_SUCCESS_PATTERN = re.compile(r"_COMPREHENSIVE_PASSED\b")
+LEAK_CHECK_PATTERN = re.compile(r"_LEAK_CHECK_PASS\b")
 TICKET_PATTERN = re.compile(r"\b([A-Z]+-\d+)\b")
 STOP_REQUESTED = False
+
+
+def supervisor_mode() -> str:
+    requested = os.environ.get("PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE")
+    return AUTO_TERM if requested == AUTO_TERM else ALERT_ONLY
 
 
 def utc_now() -> str:
@@ -144,49 +151,66 @@ def find_log_path(
                 continue
             candidate = Path(argument)
             if candidate.is_absolute():
-                return candidate
+                try:
+                    resolved = candidate.resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if resolved.is_relative_to(Path("/tmp/opencode")):
+                    return resolved
     return None
 
 
 def read_log_health(path: Path | None) -> dict[str, Any]:
+    empty = {
+        "path": str(path) if path is not None else None,
+        "mtime": None,
+        "idle_seconds": None,
+        "failure_markers": [],
+        "connection_refused_count": 0,
+        "unhandled_error": False,
+        "terminal_success": False,
+    }
     if path is None:
-        return {
-            "path": None,
-            "mtime": None,
-            "idle_seconds": None,
-            "failure_markers": [],
-            "connection_refused_count": 0,
-            "unhandled_error": False,
-            "terminal_success": False,
-        }
+        return empty
     try:
-        stat = path.stat()
-        with path.open("rb") as handle:
-            handle.seek(max(0, stat.st_size - LOG_TAIL_BYTES))
-            text = handle.read().decode("utf-8", "replace")
-    except (FileNotFoundError, PermissionError, OSError):
-        return {
-            "path": str(path),
-            "mtime": None,
-            "idle_seconds": None,
-            "failure_markers": [],
-            "connection_refused_count": 0,
-            "unhandled_error": False,
-            "terminal_success": False,
-        }
-    failure_markers = [
-        line.strip()[:500]
-        for line in text.splitlines()
-        if FAILURE_LINE_PATTERN.search(line)
-    ][-10:]
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            metadata = os.fstat(handle.fileno())
+            if not stat.S_ISREG(metadata.st_mode):
+                return empty
+            start = max(0, metadata.st_size - LOG_TAIL_BYTES)
+            handle.seek(start)
+            if start:
+                handle.readline(LOG_TAIL_BYTES)
+            text = handle.read(LOG_TAIL_BYTES).decode("utf-8", "replace")
+    except OSError:
+        return empty
+    failure_markers = []
+    connection_refused_count = 0
+    success_seen = False
+    leak_check_passed = False
+    for line in text.splitlines():
+        if FAILURE_LINE_PATTERN.search(line):
+            failure_markers.append(line.strip()[:500])
+            connection_refused_count = 0
+            success_seen = False
+            leak_check_passed = False
+        elif TERMINAL_SUCCESS_PATTERN.search(line):
+            success_seen = True
+            leak_check_passed = False
+            connection_refused_count = 0
+        elif LEAK_CHECK_PATTERN.search(line) and success_seen:
+            leak_check_passed = True
+        elif failure_markers and not success_seen:
+            connection_refused_count += int("ECONNREFUSED" in line)
     return {
         "path": str(path),
-        "mtime": dt.datetime.fromtimestamp(stat.st_mtime, dt.timezone.utc).isoformat(),
-        "idle_seconds": max(0, int(time.time() - stat.st_mtime)),
-        "failure_markers": failure_markers,
-        "connection_refused_count": text.count("ECONNREFUSED"),
+        "mtime": dt.datetime.fromtimestamp(metadata.st_mtime, dt.timezone.utc).isoformat(),
+        "idle_seconds": max(0, int(time.time() - metadata.st_mtime)),
+        "failure_markers": failure_markers[-10:],
+        "connection_refused_count": connection_refused_count,
         "unhandled_error": "Unhandled 'error' event" in text,
-        "terminal_success": bool(TERMINAL_SUCCESS_PATTERN.search(text)),
+        "terminal_success": leak_check_passed,
     }
 
 
@@ -204,22 +228,32 @@ def docker_candidates(tickets: set[str]) -> list[dict[str, str]]:
         )
     except (FileNotFoundError, subprocess.SubprocessError):
         return []
+    if result.returncode != 0:
+        return []
     candidates: list[dict[str, str]] = []
     for line in result.stdout.splitlines():
         try:
             item = json.loads(line)
         except json.JSONDecodeError:
-            continue
+            return []
+        if not isinstance(item, dict):
+            return []
         name = str(item.get("Names", ""))
-        lowered = name.lower()
-        if not name.startswith("photography-"):
+        labels = dict(
+            label.split("=", 1)
+            for label in str(item.get("Labels", "")).split(",")
+            if "=" in label
+        )
+        workdir = labels.get("com.docker.compose.project.working_dir", "")
+        if not Path(workdir).is_absolute():
             continue
-        if not any(ticket in lowered for ticket in normalized):
+        if (ticket_from_cwd(workdir) or "").lower() not in normalized:
             continue
         candidates.append(
             {
                 "id": str(item.get("ID", "")),
                 "name": name,
+                "workdir": workdir,
                 "state": str(item.get("State", "")),
                 "status": str(item.get("Status", "")),
             }
@@ -447,7 +481,7 @@ def build_state(
     tickets = {item["ticket"] for item in verifiers if item["ticket"]}
     return {
         "schema_version": SCHEMA_VERSION,
-        "mode": "high-confidence-auto-term",
+        "mode": supervisor_mode(),
         "policy": {
             "signals": "exact-verifier-sigterm-only-after-high-confidence-proof",
             "sigkill": "never",
@@ -480,18 +514,17 @@ def build_state(
 def stopped_ticket_containers(
     verifier: dict[str, Any], containers: list[dict[str, str]]
 ) -> list[dict[str, str]] | None:
-    ticket = verifier.get("ticket")
-    if not ticket:
+    cwd = verifier.get("cwd")
+    if not verifier.get("ticket") or not cwd:
         return None
-    ticket_name = ticket.lower()
     matching = [
         container
         for container in containers
-        if ticket_name in container.get("name", "").lower()
+        if container.get("workdir") == cwd
     ]
     if not matching:
         return None
-    if any(container.get("state", "").lower() == "running" for container in matching):
+    if any(container.get("state", "").lower() not in {"exited", "dead"} for container in matching):
         return None
     return matching
 
@@ -508,12 +541,14 @@ def high_confidence_proof(
         age_seconds >= FAILED_LINGER_SECONDS
         and log["failure_markers"]
         and log["connection_refused_count"] >= 3
+        and log["idle_seconds"] is not None
+        and log["idle_seconds"] >= FAILED_LINGER_SECONDS
     ):
         return [
             "terminal failure marker observed",
             "at least three connection refusals observed after failure",
-            "verifier lingered for at least sixty seconds",
-            "all ticket-matching Docker containers are stopped",
+            "verifier lingered and its log was idle for at least sixty seconds",
+            "containers labeled with the exact ticket worktree are stopped",
         ]
     if (
         age_seconds >= COMPLETED_LINGER_SECONDS
@@ -524,7 +559,7 @@ def high_confidence_proof(
         return [
             "terminal success and leak-check marker observed",
             "no log progress for at least five minutes after completion",
-            "all ticket-matching Docker containers are stopped",
+            "containers labeled with the exact ticket worktree are stopped",
         ]
     return None
 
@@ -576,6 +611,14 @@ def auto_term_high_confidence_verifiers(
         if key in acted:
             continue
         proof = high_confidence_proof(verifier, state["docker_candidates"])
+        if proof is None:
+            continue
+        log_path = verifier["log"].get("path")
+        if not log_path:
+            continue
+        containers = docker_candidates({verifier["ticket"]})
+        latest = {**verifier, "log": read_log_health(Path(log_path))}
+        proof = high_confidence_proof(latest, containers)
         if proof is None:
             continue
         ownership_basis = revalidate_exact_verifier(
@@ -649,7 +692,7 @@ def monitor(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, stop_handler)
     append_log(
         log_path,
-        f"started supervisor_pid={os.getpid()} opencode_pid={opencode_pid} mode=high-confidence-auto-term",
+        f"started supervisor_pid={os.getpid()} opencode_pid={opencode_pid} mode={supervisor_mode()}",
     )
     while not STOP_REQUESTED:
         state = build_state(
@@ -661,13 +704,15 @@ def monitor(args: argparse.Namespace) -> int:
             actions,
             owned_verifiers,
         )
-        new_actions = auto_term_high_confidence_verifiers(
-            state,
-            opencode_start_ticks,
-            Path(args.app_root),
-            acted,
-            owned_verifiers,
-        )
+        new_actions = []
+        if state["mode"] == AUTO_TERM:
+            new_actions = auto_term_high_confidence_verifiers(
+                state,
+                opencode_start_ticks,
+                Path(args.app_root),
+                acted,
+                owned_verifiers,
+            )
         if new_actions:
             actions.extend(new_actions)
             state["actions"] = actions[-20:]
@@ -738,7 +783,7 @@ def status(args: argparse.Namespace) -> int:
                 print(f"  - {reason}")
         containers = state.get("docker_candidates", [])
         if containers:
-            print("Observed ticket-named Docker candidates:")
+            print("Docker containers with ticket worktree labels:")
             for container in containers:
                 print(
                     f"  - {container['id']} {container['name']} "
@@ -766,28 +811,28 @@ def snapshot(args: argparse.Namespace) -> int:
 
 
 def doctor(_args: argparse.Namespace) -> int:
+    synthetic_cwd = str(APP_ROOT / "tmp/worktrees/MEDIA-99-supervisor-leaf-selection")
     synthetic_failed = {
         "ticket": "MEDIA-99",
+        "cwd": synthetic_cwd,
         "age_seconds": FAILED_LINGER_SECONDS,
         "log": {
             "failure_markers": ["MEDIA99_RUNTIME_SYNTHETIC_FAILED"],
             "connection_refused_count": 3,
             "terminal_success": False,
-            "idle_seconds": 0,
+            "idle_seconds": FAILED_LINGER_SECONDS,
         },
     }
     stopped = [
         {
             "id": "synthetic",
             "name": "photography-media-99-redis",
+            "workdir": synthetic_cwd,
             "state": "exited",
             "status": "Exited (0)",
         }
     ]
     running = [{**stopped[0], "state": "running", "status": "Up"}]
-    synthetic_cwd = str(
-        APP_ROOT / "tmp/worktrees/MEDIA-99-supervisor-leaf-selection"
-    )
     synthetic_shell = {
         "pid": 100,
         "ppid": 10,
@@ -819,7 +864,6 @@ def doctor(_args: argparse.Namespace) -> int:
         "app_root_exists": APP_ROOT.is_dir(),
         "proc_available": Path("/proc/self/stat").is_file(),
         "self_stat_readable": process_stat(os.getpid()) is not None,
-        "mode_high_confidence_auto_term": True,
         "failed_linger_proof_accepts_complete_evidence": high_confidence_proof(
             synthetic_failed, stopped
         )

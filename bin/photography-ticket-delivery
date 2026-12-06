@@ -1201,14 +1201,14 @@ def push_branch(branch: str, commit: str) -> None:
             "push",
             "--no-follow-tags",
             "--recurse-submodules=no",
-            "--set-upstream",
             "origin",
-            f"HEAD:refs/heads/{branch}",
+            f"{commit}:refs/heads/{branch}",
         ]
     )
     confirmed = remote_branch_sha(branch)
     if confirmed != commit:
         fail(f"Remote branch verification failed: expected {commit}, found {confirmed}")
+    run(["git", "branch", "--set-upstream-to", f"origin/{branch}", branch])
 
 
 def pull_request_body(state_data: dict[str, Any], commit: str) -> str:
@@ -1998,9 +1998,6 @@ def command_mark_review(args: argparse.Namespace) -> None:
         print("Issue remains open; merge and closure remain approval-gated.")
 
 
-POST_MERGE_APPROVAL = "APPROVE_CLOSE_AND_MARK_DONE"
-
-
 def exact_merged_pull_request(
     state_data: dict[str, Any], commit: str, pull_request_number: int
 ) -> dict[str, Any]:
@@ -2104,7 +2101,59 @@ def complete_evidence_comment(
     return confirmed
 
 
+def require_owner_confirmation(args: argparse.Namespace) -> None:
+    if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION") or not sys.stdin.isatty():
+        fail("Run completion directly from the owner's interactive terminal")
+    expected = f"MERGE AND COMPLETE {args.ticket} #{args.issue} PR #{args.pr} {args.commit}"
+    print(f"Repository: {APP_SLUG}; base: {args.base}", file=sys.stderr)
+    print(f"Type {expected} to approve:", file=sys.stderr, flush=True)
+    try:
+        confirmation = input()
+    except EOFError:
+        fail("Owner approval was not entered")
+    if confirmation != expected:
+        fail("Owner confirmation did not match the ticket, pull request, and commit")
+
+
+def merge_accepted_pull_request(
+    state_data: dict[str, Any], args: argparse.Namespace
+) -> None:
+    target = [str(args.pr), "--repo", APP_SLUG]
+    fields = "number,state,isDraft,url,baseRefName,headRefName,headRefOid,mergeStateStatus"
+    view = ["gh", "pr", "view", *target, "--json", fields]
+    expected = {
+        "number": state_data["pull_request_number"],
+        "url": state_data["pull_request_url"],
+        "baseRefName": state_data["base"],
+        "headRefName": state_data["branch"],
+        "headRefOid": args.commit,
+    }
+
+    pr = json_output(view)
+    if any(pr.get(key) != value for key, value in expected.items()):
+        fail("Pull request identity or accepted head changed")
+    if pr.get("state") == "MERGED":
+        return
+    expected_status = "DRAFT" if pr.get("isDraft") else "CLEAN"
+    if pr.get("state") != "OPEN" or pr.get("mergeStateStatus") != expected_status:
+        fail("Pull request is not open and ready for a normal merge")
+    exact_evidence_comment(state_data, args.commit)
+    if pr.get("isDraft"):
+        run(["gh", "pr", "ready", *target])
+        ready = json_output(view)
+        if (
+            any(ready.get(key) != value for key, value in expected.items())
+            or ready.get("state") != "OPEN"
+            or ready.get("isDraft") is not False
+            or ready.get("mergeStateStatus") != "CLEAN"
+        ):
+            fail("Ready pull request or merge status changed; check GitHub before retrying")
+    run(["gh", "pr", "merge", *target, "--merge", "--match-head-commit", args.commit])
+
+
 def command_complete(args: argparse.Namespace) -> None:
+    if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION") or not sys.stdin.isatty():
+        fail("Run completion directly from the owner's interactive terminal")
     with delivery_lock():
         ensure_app_repo()
         ensure_origin()
@@ -2112,16 +2161,22 @@ def command_complete(args: argparse.Namespace) -> None:
         ensure_private_repositories()
         reject_in_progress_git_operation()
         require_clean_worktree()
-        if args.approval != POST_MERGE_APPROVAL:
-            fail("Post-merge completion requires the exact explicit approval token")
         state_data = load_state(args.ticket)
         if state_data.get("pending_amendment"):
             fail("A post-publication amendment is pending evidence-comment recovery")
         validate_amendment_chain(state_data)
         verify_state_identity(state_data, args, {"IN_REVIEW", "COMPLETE"})
         commit = state_data.get("publication_commit")
-        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-            fail("Delivery attestation has no valid publication commit")
+        if not re.fullmatch(r"[0-9a-f]{40}", args.commit) or commit != args.commit:
+            fail("Approved commit differs from the accepted publication commit")
+        if args.pr != state_data.get("pull_request_number"):
+            fail("Pull request number differs from the delivery attestation")
+        if (
+            validate_branch(args.ticket) != state_data["branch"]
+            or output(["git", "rev-parse", "HEAD"]) != commit
+        ):
+            fail("Use the clean ticket worktree at the exact accepted commit")
+        require_owner_confirmation(args)
         issue, item = validate_ticket(
             args.issue,
             args.ticket,
@@ -2133,7 +2188,18 @@ def command_complete(args: argparse.Namespace) -> None:
             fail(f"Unexpected issue state: {issue.get('state')!r}")
         if remote_branch_sha(state_data["branch"]) != commit:
             fail("The retained remote ticket branch differs from the accepted commit")
+        if issue.get("state") == "OPEN" and item.get("status") == "In Review":
+            merge_accepted_pull_request(state_data, args)
         pr = exact_merged_pull_request(state_data, commit, args.pr)
+        merge_commit = pr["mergeCommit"]["oid"]
+        base_commit = fetch_base(args.base)
+        parents = output(["git", "show", "-s", "--format=%P", merge_commit]).split()
+        if (
+            len(parents) != 2
+            or parents[1] != commit
+            or not is_ancestor(merge_commit, base_commit)
+        ):
+            fail("Base does not contain a normal merge of the exact accepted commit")
         comment = complete_evidence_comment(state_data, commit, pr)
 
         if item.get("status") == "In Review":
@@ -2253,11 +2319,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     complete = subparsers.add_parser(
         "complete",
-        help="Close a merged ticket and mark Done after explicit approval",
+        help="Interactively approve an exact-head merge and mark the ticket Done",
     )
     add_identity_arguments(complete)
     complete.add_argument("--pr", type=int, required=True)
-    complete.add_argument("--approval", required=True)
+    complete.add_argument("--commit", required=True)
     complete.set_defaults(handler=command_complete)
     return parser
 

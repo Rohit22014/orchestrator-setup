@@ -7,14 +7,11 @@ The implementation repository is `/home/rohit/photography-portfolio-platform-app
 Always launch from the dedicated wrapper:
 
 ```bash
-opencode-photography-app --auto
+opencode-photography-app
 ```
 
-Do not use plain `opencode` for this project. The owner authorizes `--auto`
-through the dedicated wrapper; it auto-approves permissions that are not
-explicitly denied. Explicit deny rules remain enforced, and `--auto` is not
-ticket-specific authorization for merge, closure, Done, deletion, force-push,
-history rewriting, or Docker and volume removal.
+Use the dedicated wrapper. Pass `--auto` explicitly to approve `ask`
+permissions automatically. Run owner-only actions in a separate terminal.
 The wrapper exports `OPENCODE_ENABLE_EXA=1`; together with the orchestrator's
 `websearch: allow` permission, this makes Exa WebSearch available automatically
 in every newly launched photography session.
@@ -30,10 +27,13 @@ exits when OpenCode exits. Check it with:
 photography-runtime-supervisor status
 ```
 
-It automatically sends only `SIGTERM` to an exact verifier when a terminal
+The default mode is `alert-only`. When the owner explicitly launches with
+`PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE=high-confidence-auto-term`, the supervisor
+can send only `SIGTERM` to an exact verifier when a terminal
 failure plus repeated connection refusals has lingered for at least sixty
 seconds, or a terminal success/leak marker has lingered without progress for at
-least five minutes, and every matching ticket container is already stopped.
+least five minutes, and containers bearing the exact worktree's Compose working-directory label
+are stopped.
 It revalidates ancestry, worktree, PID, and process start time immediately
 before signaling and records the proof. It selects the executable verifier leaf
 instead of a shell pipeline wrapper. If that exact leaf is reparented after its
@@ -102,7 +102,7 @@ Confirm the resolved models:
 - The orchestrator must request approval before direct edits or non-read-only
   shell work except the publication-phase `photography-ticket-delivery`
   commands. It cannot mark a PR ready, merge, or invoke `complete`; those
-  operations belong only to the post-merge coordinator after explicit
+  operations belong only to the owner in a separate terminal after explicit
   ticket-specific approval.
 - Builders can edit only inside the implementation worktree and cannot launch subagents.
 - Reviewers, the architect, and the scout cannot edit.
@@ -113,26 +113,11 @@ Confirm the resolved models:
   approval. The only automatic signal is the deterministic supervisor's exact
   verifier `SIGTERM` after every high-confidence gate passes; that exception
   does not extend to any LLM agent.
-- `gh api`, direct REST, and direct GraphQL are denied. GitHub reads use
-  high-level `gh` commands. Direct mutating high-level CLI commands require
-  approval and are reserved for explicitly authorized operations outside the
-  helper's automatic ticket workflow. The guarded helper alone can perform
-  automatic commit, non-force push, draft-PR creation, evidence attachment,
-  and In Review, and it also uses only high-level `gh` commands.
-- The integration helper cannot publish merge commits, so AUTH-02 readiness has
-  one exact local exception: commit the already staged reviewed merge with
-  `integration-02: synchronize backend into frontend for AUTH-02`, then
-  non-force push only `INTEGRATION/backend-into-frontend-for-auth-02` with
-  upstream tracking, create only its draft PR into `frontend`, poll its checks,
-  and comment only on AUTH-02 #10 with readiness evidence. This is not a
-  reusable ticket-publication permission and never permits the integration PR
-  to be merged automatically.
-- Merge, issue closure, Done, force-push, remote mutation, deletion, reset,
-  clean, and history rewriting remain approval-gated. With explicit
-  ticket-specific approval, `post-merge-coordinator` may mark only the named PR
-  ready, perform a normal non-auto merge, prove the accepted SHA is contained,
-  and invoke the guarded `complete` command. It retains the ticket branch and
-  worktree and returns a prompt for, but does not start, the next ticket.
+- Use high-level `gh` commands for reads. The delivery helper handles
+  automatic commit, non-force push, draft PR creation, evidence, and In Review.
+- The owner runs completion in a separate terminal. The post-merge coordinator
+  verifies the result and prepares the next-ticket prompt. Handle any
+  cross-lane integration outside the helper in the owner's terminal.
 - Sharing is disabled.
 - As repository-owned test commands are introduced, add exact builder and QA allowlist entries ticket by ticket; do not replace them with a broad shell wildcard.
 
@@ -259,24 +244,23 @@ photography-ticket-delivery mark-review \
   --verdict PASS
 ```
 
-After an In Review handoff, start a separate approval turn. Only when the user
-explicitly approves merge and completion for that exact ticket, delegate to
-`post-merge-coordinator`. It verifies and merges the PR before running:
+After an In Review handoff, give the owner the exact completion command. They
+run it from the retained worktree in a separate interactive terminal:
 
 ```bash
 photography-ticket-delivery complete \
   --issue <number> \
   --ticket <TICKET-ID> \
   --base <main|frontend|backend> \
-  --pr <merged-pr-number> \
-  --approval APPROVE_CLOSE_AND_MARK_DONE
+  --pr <pull-request-number> \
+  --commit <accepted-40-character-sha>
 ```
 
-This verifies the merged PR against the accepted publication commit, changes
-the managed evidence record from draft to merged, moves the Project item from
-In Review to Done, closes the app issue as completed, and verifies that the
-ticket branch remains available. It is idempotent and must not be called merely
-because a merge is visible.
+The owner types the prompted confirmation. The helper requires the accepted
+head at merge time, verifies the normal merge, updates the evidence, moves the
+Project item to Done, and closes the app issue. Rerun the same command if
+GitHub accepted the merge but completion was interrupted. The post-merge
+coordinator verifies the result and prepares the next-ticket prompt.
 
 When resuming, start with `photography-ticket-delivery status --issue
 <number>`. If the attestation phase is `COMMITTED_AWAITING_PUBLICATION`, rerun
@@ -295,9 +279,7 @@ Because high-level `gh issue comment --edit-last` is the only identity-safe CLI
 edit operation, the helper also stops if its managed evidence comment is no
 longer the authenticated owner's latest comment; it never falls back to an API
 edit by comment ID.
-It never merges, force-pushes, changes remotes, or deletes. Its separate
-post-merge completion command closes and marks Done only with the exact explicit
-approval token after verifying the merged PR and retained branch.
+The helper uses a non-force push and retains the ticket branch and worktree.
 
 No MCP server is enabled initially. Add one only when a concrete ticket needs capabilities that the local skills, GitHub CLI, and repository tooling cannot provide, and grant only the required tools.
 

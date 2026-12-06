@@ -59,9 +59,14 @@
       "git checkout --*": "deny",
       "rm *": "deny",
       "sudo *": "deny",
-      "git add*": "ask",
-      "git commit*": "ask",
-      "git push*": "ask"
+      "git add*": "deny",
+      "git commit*": "deny",
+      "git push*": "deny",
+      "gh issue close*": "deny",
+      "gh pr ready*": "deny",
+      "gh pr merge*": "deny",
+      "gh project item-edit*": "deny",
+      "photography-ticket-delivery complete*": "deny"
     }
   }
 }
