@@ -5,8 +5,7 @@ readonly photography_app_root="/home/rohit/photography-portfolio-platform-app"
 readonly photography_app_config_root="/home/rohit/.config/opencode/photography-portfolio-platform-app"
 readonly photography_runtime_supervisor="/home/rohit/.local/bin/photography-runtime-supervisor"
 readonly photography_runtime_state_root="/home/rohit/.local/state/opencode-photography-app/runtime-supervisor"
-readonly photography_opencode="/home/rohit/.npm-global/bin/opencode"
-readonly photography_opencode_version="1.18.10"
+readonly photography_opencode="$(command -v opencode || true)"
 
 if [[ ! -d "${photography_app_root}/.git" ]]; then
   echo "Implementation repository is not initialized: ${photography_app_root}" >&2
@@ -18,8 +17,8 @@ if [[ ! -x "${photography_runtime_supervisor}" ]]; then
   exit 1
 fi
 
-if [[ ! -x "${photography_opencode}" ]] || [[ "$("${photography_opencode}" --version)" != "${photography_opencode_version}" ]]; then
-  echo "OpenCode ${photography_opencode_version} is required at ${photography_opencode}" >&2
+if [[ -z "${photography_opencode}" ]] || [[ ! -x "${photography_opencode}" ]]; then
+  echo "OpenCode CLI is unavailable on PATH" >&2
   exit 1
 fi
 

@@ -356,12 +356,11 @@ function validateConfig() {
     record(wrapper.includes("PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE:-alert-only"), "wrapper defaults to alert-only monitoring");
     const lockPath = join(CONFIG_ROOT, "package-lock.json");
     record(existsSync(lockPath), "npm dependency lock is installed");
-    const supportedVersion = wrapper.match(/photography_opencode_version="([^"]+)"/)?.[1];
+    record(wrapper.includes('command -v opencode'), "wrapper resolves OpenCode CLI from PATH");
     if (existsSync(lockPath)) {
       try {
-        const lock = JSON.parse(read(lockPath));
-        record(Boolean(supportedVersion) && lock.packages?.["node_modules/@opencode-ai/plugin"]?.version === supportedVersion,
-          "supported OpenCode CLI and locked plugin versions agree");
+        JSON.parse(read(lockPath));
+        record(true, "npm dependency lock parses");
       } catch (error) {
         record(false, "npm dependency lock parses", error.message);
       }

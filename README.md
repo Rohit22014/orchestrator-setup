@@ -80,7 +80,7 @@ The current setup assumes:
 - Docker with Compose support for application runtime gates.
 - `jq`, `rsync`, and standard process-inspection utilities.
 - GitHub CLI authenticated as an account that can access the private application repository and Project.
-- OpenCode CLI 1.18.10 installed at `/home/rohit/.npm-global/bin/opencode`.
+- OpenCode CLI available on `PATH`.
 - The application checkout at `/home/rohit/photography-portfolio-platform-app`.
 
 Verify GitHub authentication and Project scope:
