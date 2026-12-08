@@ -10,7 +10,8 @@ WorkingDirectory=%h/orchestrator-setup
 Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
 Environment=GIT_TERMINAL_PROMPT=0
 EnvironmentFile=-%h/.config/opencode/photography-portfolio-platform-app/automation.env
-LoadCredential=discord-webhook:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-webhook
+LoadCredential=discord-bot-token:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-bot-token
+LoadCredential=discord-channel-id:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-channel-id
 ExecStart=%h/orchestrator-setup/bin/photography-automation run
 TimeoutStartSec=100min
 UMask=0077

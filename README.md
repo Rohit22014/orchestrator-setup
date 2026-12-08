@@ -22,7 +22,7 @@ the existing OpenCode workflow in a retained worktree, and uses the guarded help
 complete exact-head reviews after hosted verification. For cross-lane dependencies it
 prepares and verifies a two-parent integration PR before starting the dependent ticket.
 It files reviewed follow-ups and revisits a closed issue through a linked repair when a
-confirmed regression warrants it. Major milestones go to a Discord incoming webhook.
+confirmed regression warrants it. Major milestones go to the configured channel through the existing Discord bot.
 
 PR #112 has a specific automated approval for the reviewed head
 `92365db0358d4684ab84968e6cc5ba1df93635c3`. The runner checks the exact tree, both
@@ -39,13 +39,18 @@ Use a recent GitHub CLI with Projects support. If Node is installed in a
 version manager, put its bin directory on `PATH` in the optional
 `automation.env` file next to the installed `opencode.json`.
 
-Create a Discord incoming webhook in the destination channel. Save its URL as the
-only line of `/home/rohit/.config/opencode/photography-portfolio-platform-app/automation-discord-webhook`
-with permissions `0600`. Systemd loads the file as a service credential.
+Use the existing Discord bot. It needs permission to view and send messages in the
+destination channel. In `/home/rohit/.config/opencode/photography-portfolio-platform-app`,
+make the bot token available as `automation-discord-bot-token` with permissions `0600`.
+Save the destination channel ID as the only line of `automation-discord-channel-id`.
+Systemd loads these files as credentials. The scheduled coding session does not receive them.
 
 ```bash
 cd /home/rohit/orchestrator-setup
 bin/photography-automation plan
+bin/photography-automation test-discord \
+  --discord-token-file ~/.config/opencode/photography-portfolio-platform-app/automation-discord-bot-token \
+  --discord-channel-id "$(cat ~/.config/opencode/photography-portfolio-platform-app/automation-discord-channel-id)"
 install -d -m 700 ~/.config/systemd/user
 install -m 644 systemd/photography-automation.* systemd/photography-automation-alert.service ~/.config/systemd/user/
 systemctl --user daemon-reload
@@ -62,7 +67,12 @@ runner, enable the user manager at boot through the host's normal login configur
 Use `journalctl --user -u photography-automation.service -f` to inspect work in progress.
 The scheduler queues Discord messages locally when delivery fails. The existing runtime
 supervisor monitors the OpenCode session and its verifier children. The service reports
-its own failures through the same webhook.
+its own failures through the same Discord bot.
+
+After publishing a draft, the runner polls the hosted checks before opening the final
+acceptance session. It retries the application's failed workflow once for the exact
+published commit. A ticket parked while waiting on checks can resume when GitHub
+reports success on that commit.
 
 Disable new runs with `systemctl --user disable --now photography-automation.timer`.
 Once a blocked issue's evidence or worktree is repaired, clear a parked issue with

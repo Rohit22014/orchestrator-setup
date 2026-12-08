@@ -6,6 +6,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -208,7 +209,9 @@ class RecoveryTests(unittest.TestCase):
             with patch.object(automation.urllib.request, "build_opener") as build:
                 opener = build.return_value
                 opener.open.side_effect = automation.urllib.error.URLError("disconnected")
-                progress = automation.Progress(root, "https://discord.com/api/webhooks/123/abc")
+                progress = automation.Progress(
+                    root, automation.DiscordDestination(webhook="https://discord.com/api/webhooks/123/abc"),
+                )
                 progress.event("test", "Finished @everyone")
                 request = opener.open.call_args.args[0]
                 self.assertEqual(json.loads(request.data)["allowed_mentions"], {"parse": []})
@@ -216,11 +219,142 @@ class RecoveryTests(unittest.TestCase):
             with patch.object(automation.urllib.request, "build_opener") as build:
                 response = build.return_value.open.return_value.__enter__.return_value
                 response.status = 200
-                progress = automation.Progress(root, "https://discord.com/api/webhooks/123/abc")
+                response.read.return_value = b'{"id":"123456789012345679"}'
+                progress = automation.Progress(
+                    root, automation.DiscordDestination(webhook="https://discord.com/api/webhooks/123/abc"),
+                )
                 progress.send()
                 progress.event("test", "Finished @everyone")
                 build.return_value.open.assert_called_once()
                 self.assertEqual(progress.data, {"sent": ["test"], "pending": {}})
+
+
+class DiscordBotTests(unittest.TestCase):
+    channel = "123456789012345678"
+    token = "example.bot-token.for-test"
+
+    def test_post_uses_existing_bot_and_acknowledges_its_configured_channel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = automation.DiscordDestination(token=self.token, channel=self.channel)
+            progress = automation.Progress(Path(directory), destination)
+            with patch.object(automation.urllib.request, "build_opener") as build:
+                opener = build.return_value
+                response = opener.open.return_value.__enter__.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({
+                    "id": "123456789012345679", "channel_id": self.channel,
+                }).encode()
+                progress.event("merged:23", "Merged @everyone")
+                request = opener.open.call_args.args[0]
+                self.assertEqual(request.get_method(), "POST")
+                self.assertEqual(request.full_url, f"https://discord.com/api/v10/channels/{self.channel}/messages")
+                self.assertEqual(request.get_header("Authorization"), f"Bot {self.token}")
+                payload = json.loads(request.data)
+                self.assertEqual(payload["allowed_mentions"], {"parse": []})
+                self.assertTrue(payload["enforce_nonce"])
+                self.assertEqual(len(payload["nonce"]), 24)
+                self.assertEqual(payload["nonce"], json.loads(destination.request("merged:23", "retry").data)["nonce"])
+                self.assertEqual(progress.data, {"sent": ["merged:23"], "pending": {}})
+                self.assertNotIn(self.token, progress.path.read_text())
+
+    def test_rate_limit_retains_messages_and_waits_until_retry_after(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = automation.DiscordDestination(token=self.token, channel=self.channel)
+            progress = automation.Progress(Path(directory), destination)
+            error = automation.urllib.error.HTTPError(
+                destination.url, 429, "Rate limited", {"Retry-After": "120"}, None,
+            )
+            with (
+                patch.object(automation.urllib.request, "build_opener") as build,
+                patch.object(automation.time, "time", return_value=1000),
+            ):
+                build.return_value.open.side_effect = error
+                progress.event("first", "First milestone")
+                progress.event("second", "Second milestone")
+                build.return_value.open.assert_called_once()
+            self.assertEqual(progress.data["retry_at"], 1120)
+            self.assertEqual(len(progress.data["pending"]), 2)
+
+    def test_bot_token_is_loaded_from_a_private_credential(self):
+        with tempfile.TemporaryDirectory() as directory:
+            token = Path(directory) / "discord-bot-token"
+            token.write_text(self.token)
+            token.chmod(0o600)
+            (token.parent / "discord-channel-id").write_text(self.channel + "\n")
+            args = SimpleNamespace(webhook_file=None, discord_token_file=None, discord_channel_id=None)
+            with patch.dict(automation.os.environ, {"CREDENTIALS_DIRECTORY": directory}):
+                self.assertEqual(automation.discord_destination(args).channel, self.channel)
+                token.chmod(0o644)
+                with self.assertRaisesRegex(automation.Blocked, "private readable file"):
+                    automation.discord_destination(args)
+
+
+class HostedRetryTests(unittest.TestCase):
+    head = "b" * 40
+    url = f"{automation.GITHUB}/actions/runs/400"
+
+    def pr(self):
+        return {
+            "number": 112, "isCrossRepository": False, "state": "OPEN",
+            "url": f"{automation.GITHUB}/pull/112",
+            "baseRefName": "frontend", "headRefName": "EVENT-02/event-editor",
+            "headRefOid": self.head,
+            "statusCheckRollup": [{
+                "__typename": "CheckRun", "name": "verify",
+                "status": "COMPLETED", "conclusion": "FAILURE",
+                "workflowName": automation.VERIFY_WORKFLOW,
+                "detailsUrl": f"{self.url}/job/512",
+            }],
+        }
+
+    def run_info(self, attempt):
+        return {
+            "attempt": attempt, "databaseId": 400, "event": "pull_request",
+            "headBranch": self.pr()["headRefName"], "headSha": self.head, "url": self.url,
+            "status": "completed", "conclusion": "failure", "workflowName": automation.VERIFY_WORKFLOW,
+        }
+
+    def test_reruns_only_the_first_failure_at_the_verified_oid(self):
+        progress = unittest.mock.Mock()
+        with (
+            patch.object(automation, "github_json", return_value=self.run_info(1)) as lookup,
+            patch.object(automation, "pr_view", return_value=self.pr()),
+            patch.object(automation, "gh") as gh,
+        ):
+            with self.assertRaises(automation.Waiting):
+                automation.wait_for_verification(self.pr(), progress)
+            gh.assert_called_once_with("run", "rerun", "400", "--repo", automation.APP, "--failed")
+            self.assertEqual(lookup.call_args.args, ("run", "view", "400"))
+        progress.event.assert_called_once()
+
+    def test_repeat_failure_and_mismatched_sha_never_trigger_rerun(self):
+        pr = self.pr()
+        with (
+            patch.object(automation, "github_json", return_value=self.run_info(2)) as lookup,
+            patch.object(automation, "gh") as gh,
+        ):
+            self.assertEqual(automation.wait_for_verification(pr, unittest.mock.Mock())["attempt"], 2)
+            lookup.return_value["headSha"] = "0" * 40
+            with self.assertRaisesRegex(automation.Blocked, "does not match"):
+                automation.wait_for_verification(pr, unittest.mock.Mock())
+            gh.assert_not_called()
+
+
+class ParkedTicketTests(unittest.TestCase):
+    def test_completed_hosted_check_can_resume_the_claimed_worktree(self):
+        job = {"issue": 23, "ticket": "EVENT-02", "base": "frontend", "head": "b" * 40}
+        working = {"job": job, "worktree_claimed": True, "worktree_path": "/app/tmp/EVENT-02",
+                   "watch_pr": {"number": 112, "head": "a" * 40}, "attempts": 2}
+        issue = {"updatedAt": "same"}
+        state = {"active": working, "parked": {}}
+        automation.park_issue(state, issue, watch=True)
+        self.assertIsNone(state["active"])
+        with patch.object(automation, "ready_parked_pr", return_value=True):
+            automation.wake_parked(state, SimpleNamespace(issues={23: issue}))
+        automation.activate_job(state, job)
+        self.assertTrue(state["active"]["worktree_claimed"])
+        self.assertEqual(state["active"]["worktree_path"], "/app/tmp/EVENT-02")
+        self.assertEqual(state["active"]["attempts"], 0)
 
 
 if __name__ == "__main__":
