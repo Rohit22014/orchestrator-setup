@@ -75,7 +75,11 @@ its own failures through the same Discord bot.
 After publishing a draft, the runner polls the hosted checks before opening the final
 acceptance session. It retries the application's failed workflow once for the exact
 published commit. A ticket parked while waiting on checks can resume when GitHub
-reports success on that commit.
+reports success on that commit. If the retry reproduces a failed step, the runner
+can commission a focused fix within the ticket's attested paths. It publishes the
+reviewed fix as a new commit on the same draft, preserves the original evidence,
+and repeats hosted checks and final acceptance at the new head. The runner parks
+a ticket that still fails after two reviewed repair rounds.
 
 Disable new runs with `systemctl --user disable --now photography-automation.timer`.
 Once a blocked issue's evidence or worktree is repaired, clear a parked issue with

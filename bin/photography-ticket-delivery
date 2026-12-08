@@ -986,7 +986,8 @@ def commit_blob_oid(commit: str, path: str) -> str:
 
 
 def amendment_delta(
-    previous_commit: str, commit: str, attested_roots: list[str]
+    previous_commit: str, commit: str, attested_roots: list[str], *,
+    ci_repair_evidence: str | None = None,
 ) -> list[dict[str, str]]:
     if previous_commit == commit:
         fail("Amendment commit must strictly descend from the published attestation")
@@ -1016,17 +1017,23 @@ def amendment_delta(
     for index in range(0, len(parts), 2):
         status_code = parts[index].decode("ascii", "strict")
         path = normalize_repo_path(os.fsdecode(parts[index + 1]))
-        if status_code != "M":
-            fail(
-                "Post-publication amendments may only modify already-attested "
-                f"paths; found {status_code} for {path}"
-            )
         reject_protected_path(path)
-        if not manifest_covers(path, attested_roots):
-            fail(f"Amendment path is outside the original attested manifest: {path}")
+        if ci_repair_evidence and path == ci_repair_evidence:
+            if status_code != "A":
+                fail("A CI repair must add its own immutable evidence file")
+        else:
+            if status_code != "M":
+                fail(
+                    "Post-publication amendments may only modify already-attested "
+                    f"paths; found {status_code} for {path}"
+                )
+            if not manifest_covers(path, attested_roots):
+                fail(f"Amendment path is outside the original attested manifest: {path}")
         delta.append({"path": path, "status": status_code})
     if not delta:
         fail("Amendment commit has no eligible file changes")
+    if ci_repair_evidence and (len(delta) < 2 or {"path": ci_repair_evidence, "status": "A"} not in delta):
+        fail("A CI repair needs both an eligible source fix and its new immutable evidence")
     return sorted(delta, key=lambda entry: entry["path"])
 
 
@@ -1446,12 +1453,15 @@ def publication_history_lines(state_data: dict[str, Any]) -> list[str]:
         )
         for index, entry in enumerate(amendments, start=1)
     )
-    for label, commit, timestamp in history:
+    for index, (label, commit, timestamp) in enumerate(history):
         suffix = f" at {timestamp}" if timestamp else ""
         lines.append(
             f"- {label}{suffix}: {immutable_commit_url(commit)} "
             f"(evidence: {immutable_evidence_url(commit, evidence)})"
         )
+        repair_evidence = amendments[index - 1].get("ci_repair_evidence") if index else None
+        if repair_evidence:
+            lines.append(f"  - CI repair: {immutable_evidence_url(commit, repair_evidence)}")
     return lines
 
 
@@ -1552,6 +1562,8 @@ def command_publish(args: argparse.Namespace) -> None:
         reject_pre_staged_changes()
         reject_active_git_hooks()
         state_data = load_state(args.ticket)
+        if state_data.get("pending_ci_repair"):
+            fail("A guarded CI repair publication is pending")
         if state_data.get("pending_amendment"):
             fail("A post-publication amendment is pending; rerun amend to recover it")
         validate_amendment_chain(state_data)
@@ -1769,6 +1781,8 @@ def validate_live_amendment(
     args: argparse.Namespace,
     previous_commit: str,
     commit: str,
+    *,
+    ci_repair_evidence: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, str]], str]:
     _, item = validate_ticket(
         args.issue,
@@ -1795,7 +1809,7 @@ def validate_live_amendment(
     roots = state_data.get("paths")
     if not isinstance(roots, list) or not all(isinstance(path, str) for path in roots):
         fail("Published attestation has no valid original path manifest")
-    delta = amendment_delta(previous_commit, commit, roots)
+    delta = amendment_delta(previous_commit, commit, roots, ci_repair_evidence=ci_repair_evidence)
     evidence = state_data.get("evidence")
     if not isinstance(evidence, str):
         fail("Published attestation has no valid evidence path")
@@ -1808,13 +1822,16 @@ def validate_live_amendment(
         for entry in state_data.get("snapshot", [])
         if isinstance(entry, dict) and entry.get("path") == evidence
     ]
-    if len(evidence_entries) != 1 or evidence_entries[0].get("blob") != amended_evidence_blob:
+    original_adoption = ci_repair_evidence and not state_data.get("snapshot")
+    if not original_adoption and (
+        len(evidence_entries) != 1 or evidence_entries[0].get("blob") != amended_evidence_blob
+    ):
         fail("Acceptance-evidence blob differs from the original attested manifest")
     state_data["project_status"] = item["status"]
     return pr, delta, amended_evidence_blob
 
 
-def command_amend(args: argparse.Namespace) -> None:
+def command_amend(args: argparse.Namespace, *, automated_ci_repair: bool = False) -> None:
     with delivery_lock():
         ensure_app_repo()
         ensure_origin()
@@ -1830,6 +1847,12 @@ def command_amend(args: argparse.Namespace) -> None:
         verify_state_identity(state_data, args, "PUBLISHED_AWAITING_FINAL_GATE")
         amendments = validate_amendment_chain(state_data)
         pending = state_data.get("pending_amendment")
+        repair = state_data.get("pending_ci_repair")
+        if repair and not automated_ci_repair:
+            fail("The scheduler is publishing a reviewed CI repair")
+        if automated_ci_repair and (not repair or repair.get("commit") != args.commit):
+            fail("The requested commit has no matching guarded CI repair")
+        receipt = repair["evidence"] if repair else None
 
         if pending is not None:
             if not isinstance(pending, dict) or pending.get("publication_commit") != args.commit:
@@ -1841,7 +1864,7 @@ def command_amend(args: argparse.Namespace) -> None:
                 fail("Pending amendment differs from the latest history record")
             previous_commit = latest["previous_publication_commit"]
             pr, delta, evidence_blob = validate_live_amendment(
-                state_data, args, previous_commit, args.commit
+                state_data, args, previous_commit, args.commit, ci_repair_evidence=latest.get("ci_repair_evidence")
             )
             if latest.get("delta") != delta or latest.get("evidence_blob") != evidence_blob:
                 fail("Pending amendment record differs from the live commit delta")
@@ -1851,7 +1874,7 @@ def command_amend(args: argparse.Namespace) -> None:
             latest = amendments[-1]
             previous_commit = latest["previous_publication_commit"]
             pr, delta, evidence_blob = validate_live_amendment(
-                state_data, args, previous_commit, args.commit
+                state_data, args, previous_commit, args.commit, ci_repair_evidence=latest.get("ci_repair_evidence")
             )
             if latest.get("delta") != delta or latest.get("evidence_blob") != evidence_blob:
                 fail("Stored amendment record differs from the live commit delta")
@@ -1869,7 +1892,7 @@ def command_amend(args: argparse.Namespace) -> None:
                 fail("Published attestation has no valid publication commit")
             exact_evidence_comment(state_data, previous_commit)
             pr, delta, evidence_blob = validate_live_amendment(
-                state_data, args, previous_commit, args.commit
+                state_data, args, previous_commit, args.commit, ci_repair_evidence=receipt
             )
             amended_at = utc_now()
             if not amendments:
@@ -1882,6 +1905,8 @@ def command_amend(args: argparse.Namespace) -> None:
                 "delta": delta,
                 "verdict": args.verdict,
             }
+            if receipt:
+                record["ci_repair_evidence"] = receipt
             state_data.setdefault("amendments", []).append(record)
             state_data.update(
                 {
@@ -1901,6 +1926,8 @@ def command_amend(args: argparse.Namespace) -> None:
 
         comment = create_or_update_evidence_comment(state_data, args.commit, pr)
         state_data.pop("pending_amendment", None)
+        if automated_ci_repair:
+            state_data.pop("pending_ci_repair", None)
         state_data.update(
             {
                 "comment_id": comment["id"],
@@ -1917,6 +1944,124 @@ def command_amend(args: argparse.Namespace) -> None:
         print("Original publication evidence remains recorded in the amendment history.")
 
 
+def ci_repair_receipt(ticket: str, previous: str) -> str:
+    validate_ticket_key(ticket)
+    if not re.fullmatch(r"[0-9a-f]{40}", previous):
+        fail("A CI repair requires a complete published SHA")
+    return f"docs/acceptance/{ticket}-CI-{previous}.md"
+
+
+def ci_repair_snapshot(state_data: dict[str, Any], receipt: str, run_url: str):
+    roots = state_data.get("paths")
+    if not isinstance(roots, list) or not all(isinstance(path, str) for path in roots):
+        fail("Published attestation has no valid original path manifest")
+    evidence = validate_evidence_path(receipt)
+    path = APP_REPO / evidence
+    if not path.resolve().is_relative_to(APP_REPO) or path.stat().st_size > 65536:
+        fail("The CI repair evidence must be a bounded regular file in the application")
+    text = path.read_text()
+    if (
+        "CI_REPAIR_READY" not in text.splitlines()
+        or state_data["publication_commit"] not in text
+        or run_url not in text
+    ):
+        fail("CI repair evidence must identify the failed head, workflow run, and reviewed local fix")
+    snapshot = worktree_snapshot([*roots, evidence])
+    changed = [entry for entry in snapshot if entry["path"] != evidence]
+    if not changed or not any(
+        entry["path"] == evidence and entry["status"] == "??" and entry["mode"] == "100644"
+        for entry in snapshot
+    ):
+        fail("The reviewed CI repair needs a source fix and its own evidence file")
+    for entry in changed:
+        if entry["path"] == state_data["evidence"] or "M" not in entry["status"]:
+            fail("CI repairs can only modify existing attested source paths")
+    return snapshot
+
+
+def publish_ci_repair(args: argparse.Namespace, previous: str, run_url: str) -> None:
+    """Publish a reviewed repair from the trusted scheduler and resume its evidence write."""
+    if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION"):
+        fail("Only the scheduler can publish an automated CI repair")
+    receipt = ci_repair_receipt(args.ticket, previous)
+    if not re.fullmatch(rf"https://github\.com/{re.escape(APP_SLUG)}/actions/runs/[1-9]\d*", run_url):
+        fail("CI repair requires an exact application workflow run URL")
+    with delivery_lock():
+        ensure_app_repo()
+        ensure_origin()
+        ensure_private_repositories()
+        ensure_project_scope()
+        reject_in_progress_git_operation()
+        reject_active_git_hooks()
+        state_data = load_state(args.ticket)
+        verify_state_identity(state_data, args, {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW"})
+        amended = state_data.get("pending_amendment")
+        repair = state_data.get("pending_ci_repair")
+        if amended and not repair:
+            fail("Recover the existing non-automation amendment before starting a CI repair")
+        previous_attested = (amended or {}).get("previous_publication_commit", state_data["publication_commit"])
+        if previous != previous_attested:
+            fail("The failed head no longer matches the delivery attestation")
+        branch = validate_branch(args.ticket)
+        if branch != state_data["branch"]:
+            fail("The CI repair worktree no longer matches the delivery branch")
+        validate_ticket(args.issue, args.ticket, args.base, allowed_statuses={"Todo", "In Progress"})
+        base = fetch_base(args.base)
+        if base != state_data.get("base_commit_at_attest") or not is_ancestor(base, previous):
+            fail("The accepted integration base changed before the CI repair")
+        if repair is None:
+            reject_pre_staged_changes()
+            if output(["git", "rev-parse", "HEAD"]) != previous or remote_branch_sha(branch) != previous:
+                fail("The CI repair must begin at the exact failed head")
+            exact_pull_request(state_data, previous)
+            exact_evidence_comment(state_data, previous)
+            snapshot = ci_repair_snapshot(state_data, receipt, run_url)
+            repair = {
+                "original_head": previous,
+                "snapshot": snapshot,
+                "commit_message": f"{args.ticket.lower()}: repair failed hosted verification",
+                "evidence": receipt,
+                "run_url": run_url,
+            }
+            state_data["pending_ci_repair"] = repair
+            state_data["phase"] = "PUBLISHED_AWAITING_FINAL_GATE"
+            save_state(args.ticket, state_data)
+        if (repair["original_head"], repair["evidence"], repair["run_url"]) != (previous, receipt, run_url):
+            fail("A different CI repair is already awaiting publication")
+        head = output(["git", "rev-parse", "HEAD"])
+        if head == previous:
+            if repair.get("commit") or remote_branch_sha(branch) != previous:
+                fail("The reviewed CI repair no longer has the expected starting head")
+            exact_pull_request(state_data, previous)
+            expected = [{k: v for k, v in entry.items() if k != "status"} for entry in repair["snapshot"]]
+            roots = [entry["path"] for entry in repair["snapshot"]]
+            live = [{k: v for k, v in entry.items() if k != "status"} for entry in worktree_snapshot(roots)]
+            if live != expected:
+                fail("Worktree changed after the CI repair was reviewed")
+            head = stage_and_commit(repair)
+        require_clean_worktree()
+        if (
+            output(["git", "show", "-s", "--format=%P", head]).split() != [previous]
+            or output(["git", "show", "-s", "--format=%B", head]) != repair["commit_message"]
+            or repair.get("commit", head) != head
+        ):
+            fail("The retained CI repair commit differs from the reviewed repair")
+        verify_commit_manifest(head, repair["snapshot"])
+        amendment_delta(previous, head, state_data["paths"], ci_repair_evidence=receipt)
+        if fetch_base(args.base) != base:
+            fail("The integration base advanced before CI repair publication")
+        remote = remote_branch_sha(branch)
+        if remote not in {previous, head}:
+            fail("The remote branch changed before CI repair publication")
+        exact_pull_request(state_data, remote)
+        repair["commit"] = head
+        save_state(args.ticket, state_data)
+        push_branch(branch, head)
+    args.commit = head
+    args.verdict = "PASS"
+    command_amend(args, automated_ci_repair=True)
+
+
 def command_mark_review(args: argparse.Namespace) -> None:
     with delivery_lock():
         ensure_app_repo()
@@ -1927,7 +2072,7 @@ def command_mark_review(args: argparse.Namespace) -> None:
         if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
             fail("--commit must be a full 40-character Git SHA")
         state_data = load_state(args.ticket)
-        if state_data.get("pending_amendment"):
+        if state_data.get("pending_amendment") or state_data.get("pending_ci_repair"):
             fail("A post-publication amendment is pending evidence-comment recovery")
         validate_amendment_chain(state_data)
         verify_state_identity(
@@ -2166,7 +2311,7 @@ def command_complete(args: argparse.Namespace, *, authorize_automatic=None) -> N
         reject_in_progress_git_operation()
         require_clean_worktree()
         state_data = load_state(args.ticket)
-        if state_data.get("pending_amendment"):
+        if state_data.get("pending_amendment") or state_data.get("pending_ci_repair"):
             fail("A post-publication amendment is pending evidence-comment recovery")
         validate_amendment_chain(state_data)
         verify_state_identity(state_data, args, {"IN_REVIEW", "COMPLETE"})

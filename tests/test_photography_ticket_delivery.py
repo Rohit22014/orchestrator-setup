@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import importlib.machinery
 import importlib.util
 import subprocess
@@ -298,6 +299,92 @@ class ParserTests(unittest.TestCase):
             ]
         )
         self.assertIs(args.handler, delivery.command_amend)
+
+
+
+class CIRepairTests(unittest.TestCase):
+    def make_repository(self, root):
+        git(root, "init", "-b", "EVENT-02/event-editor")
+        git(root, "config", "user.name", "Integration Test")
+        git(root, "config", "user.email", "integration@example.test")
+        (root / "editor.ts").write_text("baseline\n")
+        evidence = "docs/acceptance/EVENT-02.md"
+        (root / evidence).parent.mkdir(parents=True)
+        (root / evidence).write_text("original acceptance\n")
+        git(root, "add", ".")
+        git(root, "commit", "-m", "event-02: record original acceptance")
+        return git(root, "rev-parse", "HEAD"), evidence
+
+    def test_interrupted_push_resumes_exact_repair_and_keeps_original_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            previous, evidence = self.make_repository(root)
+            receipt = delivery.ci_repair_receipt("EVENT-02", previous)
+            workflow = f"https://github.com/{delivery.APP_SLUG}/actions/runs/400"
+            (root / "editor.ts").write_text("verified repair\n")
+            (root / receipt).write_text(f"{previous}\n{workflow}\nCI_REPAIR_READY\n")
+            state = {
+                "ticket": "EVENT-02", "issue": 23, "base": "frontend",
+                "phase": "PUBLISHED_AWAITING_FINAL_GATE", "publication_commit": previous,
+                "branch": "EVENT-02/event-editor", "base_commit_at_attest": previous,
+                "paths": ["editor.ts", evidence], "evidence": evidence,
+            }
+            args = argparse.Namespace(ticket="EVENT-02", issue=23, base="frontend")
+            remote = {"head": previous}
+            push_attempts = []
+
+            def interrupted_then_recovered(branch, head):
+                push_attempts.append(head)
+                remote["head"] = head
+                if len(push_attempts) == 1:
+                    raise delivery.DeliveryError("Remote push result was interrupted")
+
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(delivery, "APP_REPO", root))
+                for name in (
+                    "ensure_app_repo", "ensure_origin", "ensure_private_repositories",
+                    "ensure_project_scope", "exact_pull_request", "exact_evidence_comment",
+                    "validate_ticket", "save_state",
+                ):
+                    stack.enter_context(patch.object(delivery, name))
+                stack.enter_context(patch.object(delivery, "load_state", return_value=state))
+                stack.enter_context(patch.object(delivery, "fetch_base", return_value=previous))
+                stack.enter_context(patch.object(delivery, "remote_branch_sha", side_effect=lambda _: remote["head"]))
+                stack.enter_context(patch.object(delivery, "push_branch", side_effect=interrupted_then_recovered))
+                amend = stack.enter_context(patch.object(delivery, "command_amend"))
+
+                with self.assertRaisesRegex(delivery.DeliveryError, "push result was interrupted"):
+                    delivery.publish_ci_repair(args, previous, workflow)
+                repair_head = git(root, "rev-parse", "HEAD")
+                self.assertEqual(state["pending_ci_repair"]["commit"], repair_head)
+                delivery.publish_ci_repair(args, previous, workflow)
+                amend.assert_called_once_with(args, automated_ci_repair=True)
+                self.assertEqual(args.commit, repair_head)
+                self.assertEqual(args.verdict, "PASS")
+                with self.assertRaisesRegex(delivery.DeliveryError, "may only modify"):
+                    delivery.amendment_delta(previous, repair_head, state["paths"])
+                delta = delivery.amendment_delta(
+                    previous, repair_head, state["paths"], ci_repair_evidence=receipt,
+                )
+                self.assertEqual({(item["path"], item["status"]) for item in delta}, {
+                    (receipt, "A"), ("editor.ts", "M"),
+                })
+            self.assertEqual(push_attempts, [repair_head, repair_head])
+            self.assertEqual(git(root, "show", "-s", "--format=%P", repair_head), previous)
+            self.assertEqual(git(root, "show", f"{repair_head}:{evidence}"), "original acceptance")
+
+    def test_repair_keeps_original_receipt_and_requires_an_eligible_source_fix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            previous, evidence = self.make_repository(root)
+            receipt = delivery.ci_repair_receipt("EVENT-02", previous)
+            workflow = f"https://github.com/{delivery.APP_SLUG}/actions/runs/400"
+            (root / receipt).write_text(f"{previous}\n{workflow}\nCI_REPAIR_READY\n")
+            (root / evidence).write_text("rewritten acceptance\n")
+            state = {"publication_commit": previous, "paths": ["editor.ts", evidence], "evidence": evidence}
+            with patch.object(delivery, "APP_REPO", root):
+                with self.assertRaisesRegex(delivery.DeliveryError, "only modify existing attested"):
+                    delivery.ci_repair_snapshot(state, receipt, workflow)
 
 
 if __name__ == "__main__":
