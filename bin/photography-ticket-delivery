@@ -2151,8 +2151,10 @@ def merge_accepted_pull_request(
     run(["gh", "pr", "merge", *target, "--merge", "--match-head-commit", args.commit])
 
 
-def command_complete(args: argparse.Namespace) -> None:
-    if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION") or not sys.stdin.isatty():
+def command_complete(args: argparse.Namespace, *, authorize_automatic=None) -> None:
+    if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION") or (
+        authorize_automatic is None and not sys.stdin.isatty()
+    ):
         fail("Run completion directly from the owner's interactive terminal")
     with delivery_lock():
         ensure_app_repo()
@@ -2176,7 +2178,10 @@ def command_complete(args: argparse.Namespace) -> None:
             or output(["git", "rev-parse", "HEAD"]) != commit
         ):
             fail("Use the clean ticket worktree at the exact accepted commit")
-        require_owner_confirmation(args)
+        if authorize_automatic is None:
+            require_owner_confirmation(args)
+        else:
+            authorize_automatic(args)
         issue, item = validate_ticket(
             args.issue,
             args.ticket,

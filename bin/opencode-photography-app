@@ -29,7 +29,18 @@ export OPENCODE_ENABLE_EXA=1
 export PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE="${PHOTOGRAPHY_RUNTIME_SUPERVISOR_MODE:-alert-only}"
 export PHOTOGRAPHY_RUNTIME_SUPERVISOR_STATE="${photography_runtime_state_root}/opencode-$$.json"
 
-cd "${photography_app_root}"
+readonly photography_run_root="${PHOTOGRAPHY_AUTOMATION_WORKTREE:-${photography_app_root}}"
+if [[ "${photography_run_root}" != "${photography_app_root}" ]]; then
+  photography_run_common="$(git -C "${photography_run_root}" rev-parse --path-format=absolute --git-common-dir)"
+  photography_app_common="$(git -C "${photography_app_root}" rev-parse --path-format=absolute --git-common-dir)"
+  if [[ "${photography_run_common}" != "${photography_app_common}" ]] ||
+     [[ "$(git -C "${photography_run_root}" rev-parse --show-toplevel)" != "${photography_run_root}" ]]; then
+    echo "Automation worktree does not belong to the photography application" >&2
+    exit 1
+  fi
+fi
+
+cd "${photography_run_root}"
 
 mkdir -p "${photography_runtime_state_root}"
 chmod 700 "${photography_runtime_state_root}"
