@@ -14,6 +14,69 @@ The setup is deliberately separate from the application repository. Install it u
 - A dedicated launcher that binds OpenCode to the correct configuration and application checkout.
 - Structural validation, static skill evaluation, and regression tests for the delivery helper.
 
+## Unattended delivery
+
+The `full-automation` branch adds a scheduled runner for the private application repository.
+It selects dependency-ready issues from Project 1, resumes interrupted work, launches
+the existing OpenCode workflow in a retained worktree, and uses the guarded helper to
+complete exact-head reviews after hosted verification. For cross-lane dependencies it
+prepares and verifies a two-parent integration PR before starting the dependent ticket.
+It files reviewed follow-ups and revisits a closed issue through a linked repair when a
+confirmed regression warrants it. Major milestones go to a Discord incoming webhook.
+
+PR #112 has a specific automated approval for the reviewed head
+`92365db0358d4684ab84968e6cc5ba1df93635c3`. The runner checks the exact tree, both
+parents, published evidence, hosted checks, and dependency ancestry before completing it.
+Any other issue with an explicit owner completion requirement retains that gate.
+
+### Enable the runner
+
+Check out `full-automation` in `/home/rohit/orchestrator-setup` and follow the
+[installation instructions](#installation) to refresh the local wrapper, helper,
+and OpenCode configuration. The runner uses the existing authenticated Project
+owner account, OpenCode V1 agent configuration, and application test environment.
+Use a recent GitHub CLI with Projects support. If Node is installed in a
+version manager, put its bin directory on `PATH` in the optional
+`automation.env` file next to the installed `opencode.json`.
+
+Create a Discord incoming webhook in the destination channel. Save its URL as the
+only line of `/home/rohit/.config/opencode/photography-portfolio-platform-app/automation-discord-webhook`
+with permissions `0600`. Systemd loads the file as a service credential.
+
+```bash
+cd /home/rohit/orchestrator-setup
+bin/photography-automation plan
+install -d -m 700 ~/.config/systemd/user
+install -m 644 systemd/photography-automation.* systemd/photography-automation-alert.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now photography-automation.timer
+systemctl --user start --no-block photography-automation.service
+```
+
+`plan` inspects GitHub and fetches the integration refs without launching OpenCode or
+writing to GitHub. Starting the service enables GitHub mutations for the configured
+application and sends progress to the configured Discord channel.
+
+The timer runs every 15 minutes while the user manager is active. For an always-on
+runner, enable the user manager at boot through the host's normal login configuration.
+Use `journalctl --user -u photography-automation.service -f` to inspect work in progress.
+The scheduler queues Discord messages locally when delivery fails. The existing runtime
+supervisor monitors the OpenCode session and its verifier children. The service reports
+its own failures through the same webhook.
+
+Disable new runs with `systemctl --user disable --now photography-automation.timer`.
+Once a blocked issue's evidence or worktree is repaired, clear a parked issue with
+`bin/photography-automation retry --issue <number>`.
+
+### Follow-up evidence
+
+A reviewed ticket can include an optional `docs/acceptance/<TICKET>-FOLLOWUPS.json`
+in its exact accepted commit. Each entry supplies `key`, `title`, `outcome`, `base`,
+`evidence`, and a `criteria` array. Use `revisit` for the number of a closed
+application issue whose previously accepted behavior has demonstrably regressed.
+The runner creates one linked Project issue per stable key and verifies its repair
+before closing a revisited issue again. Existing acceptance history stays attached.
+
 ## Repository boundaries
 
 Three locations have distinct responsibilities:
@@ -97,7 +160,7 @@ The scripts are intentionally path-bound to the current account and checkout. If
 Clone the setup repository:
 
 ```bash
-git clone https://github.com/Rohit22014/orchestrator-setup.git /home/rohit/orchestrator-setup
+git clone --branch full-automation https://github.com/Rohit22014/orchestrator-setup.git /home/rohit/orchestrator-setup
 cd /home/rohit/orchestrator-setup
 ```
 

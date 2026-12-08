@@ -2116,7 +2116,7 @@ def require_owner_confirmation(args: argparse.Namespace) -> None:
 
 
 def merge_accepted_pull_request(
-    state_data: dict[str, Any], args: argparse.Namespace
+    state_data: dict[str, Any], args: argparse.Namespace, *, authorize_automatic=None
 ) -> None:
     target = [str(args.pr), "--repo", APP_SLUG]
     fields = "number,state,isDraft,url,baseRefName,headRefName,headRefOid,mergeStateStatus"
@@ -2148,6 +2148,8 @@ def merge_accepted_pull_request(
             or ready.get("mergeStateStatus") != "CLEAN"
         ):
             fail("Ready pull request or merge status changed; check GitHub before retrying")
+    if authorize_automatic is not None:
+        authorize_automatic(args)
     run(["gh", "pr", "merge", *target, "--merge", "--match-head-commit", args.commit])
 
 
@@ -2194,7 +2196,7 @@ def command_complete(args: argparse.Namespace, *, authorize_automatic=None) -> N
         if remote_branch_sha(state_data["branch"]) != commit:
             fail("The retained remote ticket branch differs from the accepted commit")
         if issue.get("state") == "OPEN" and item.get("status") == "In Review":
-            merge_accepted_pull_request(state_data, args)
+            merge_accepted_pull_request(state_data, args, authorize_automatic=authorize_automatic)
         pr = exact_merged_pull_request(state_data, commit, args.pr)
         merge_commit = pr["mergeCommit"]["oid"]
         base_commit = fetch_base(args.base)

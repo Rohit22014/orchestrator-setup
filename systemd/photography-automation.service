@@ -1,0 +1,16 @@
+[Unit]
+Description=Deliver the next photography application ticket
+Wants=network-online.target
+After=network-online.target
+OnFailure=photography-automation-alert.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/orchestrator-setup
+Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GIT_TERMINAL_PROMPT=0
+EnvironmentFile=-%h/.config/opencode/photography-portfolio-platform-app/automation.env
+LoadCredential=discord-webhook:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-webhook
+ExecStart=%h/orchestrator-setup/bin/photography-automation run
+TimeoutStartSec=100min
+UMask=0077

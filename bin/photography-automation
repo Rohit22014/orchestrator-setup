@@ -14,6 +14,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,7 +42,7 @@ ISSUE_REF = re.compile(r"(?<![\w/#])#([1-9]\d*)\b")
 QUEUE_STATUSES = {"Todo": 1, "In Progress": 0}
 CHECK_FIELDS = (
     "number,body,state,isDraft,url,baseRefName,headRefName,headRefOid,"
-    "isCrossRepository,mergeStateStatus,reviewDecision,statusCheckRollup,mergeCommit"
+    "isCrossRepository,baseRefOid,mergeStateStatus,reviewDecision,statusCheckRollup,mergeCommit"
 )
 OWNER_POLICY = re.compile(
     r"(?:require|remain|wait|need|must|approval.gated|unmerged).{0,85}"
@@ -54,6 +55,10 @@ OWNER_POLICY = re.compile(
 
 class Blocked(RuntimeError):
     """The current action needs fresh evidence or an owner decision."""
+
+
+class Waiting(Blocked):
+    """A specific live check is pending and can be polled on the next tick."""
 
 
 def github_json(*args, fields):
@@ -126,9 +131,11 @@ class Progress:
             payload = json.dumps({
                 "content": message,
                 "allowed_mentions": {"parse": []},
+                "flags": 4,
             }).encode()
             request = urllib.request.Request(
-                self.url, data=payload, headers={"Content-Type": "application/json"},
+                self.url, data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "PhotographyOrchestrator/1.0"},
             )
             try:
                 with opener.open(request, timeout=10) as response:
@@ -153,6 +160,8 @@ def dependency_numbers(body):
     """Read only the issue's formal dependency section and exclude consumers."""
     in_dependencies = False
     found = False
+    explicit_empty = False
+    local_link = re.compile(re.escape(GITHUB) + r"/issues/([1-9]\d*)\b")
     numbers = set()
     for line in body.splitlines():
         heading = HEADING.match(line)
@@ -167,9 +176,14 @@ def dependency_numbers(body):
                 continue
             if re.search(r"\bwaiv(?:ed|er)\b", line, re.I):
                 raise Blocked("A dependency waiver needs a recorded scheduling decision")
-            for number in ISSUE_REF.findall(line):
-                numbers.add(int(number))
-    if not found:
+            refs = ISSUE_REF.findall(line) + local_link.findall(line)
+            if refs:
+                numbers.update(map(int, refs))
+            elif re.match(r"^\s*(?:[-*]\s*)?(?:none|no dependencies)\b", line, re.I):
+                explicit_empty = True
+            elif line.strip():
+                raise Blocked("A formal dependency has no same-repository issue reference")
+    if not found or (not numbers and not explicit_empty):
         raise Blocked("The GitHub issue is missing a formal dependencies section")
     return sorted(numbers)
 
@@ -236,7 +250,10 @@ class Queue:
             raise Blocked("Issue inventory reached the pagination limit")
         self.items = project_issues()
         fields = "number,title,body,baseRefName,headRefName,headRefOid,mergeCommit,isCrossRepository"
-        self.merged = github_json("pr", "list", "--state", "merged", "--limit", "500", fields=fields)
+        self.merged = sorted(
+            github_json("pr", "list", "--state", "merged", "--limit", "500", fields=fields + ",mergedAt"),
+            key=lambda pr: pr.get("mergedAt") or "", reverse=True,
+        )
         if len(self.merged) >= 500:
             raise Blocked("Merged PR inventory reached the pagination limit")
         self.open = github_json("pr", "list", "--state", "open", "--limit", "200", fields=fields)
@@ -281,7 +298,11 @@ class Queue:
             status = item.get("status")
             base = item.get("integration branch")
             key = TICKET.match(issue["title"])
-            if not key or status not in {*QUEUE_STATUSES, "In Review"}:
+            if status not in {*QUEUE_STATUSES, "In Review"}:
+                continue
+            if not key:
+                if number != APPROVED_INTEGRATION["issue"]:
+                    blocked.append([number, "Issue has no delivery ticket key"])
                 continue
             if base not in self.heads:
                 blocked.append([number, "Project item has no recognized integration branch"])
@@ -318,20 +339,28 @@ def require_green(pr):
     if pr.get("reviewDecision") in {"CHANGES_REQUESTED", "REVIEW_REQUIRED"}:
         raise Blocked("The pull request is waiting for GitHub review")
     checks = pr.get("statusCheckRollup") or []
-    successful_names = set()
+    verified = False
+    pending = False
     for check in checks:
         if check.get("__typename") == "CheckRun":
-            if check.get("status") != "COMPLETED" or check.get("conclusion") not in {
-                "SUCCESS", "NEUTRAL", "SKIPPED",
-            }:
-                raise Blocked("Hosted checks are pending or failing")
-            if check["conclusion"] == "SUCCESS":
-                successful_names.add(check.get("name"))
-        elif check.get("__typename") == "StatusContext" and check.get("state") == "SUCCESS":
-            successful_names.add(check.get("context"))
+            if check.get("status") != "COMPLETED":
+                pending = True
+                continue
+            if check.get("conclusion") not in {"SUCCESS", "NEUTRAL", "SKIPPED"}:
+                raise Blocked("A hosted check failed on the accepted head")
+            if (check["conclusion"] == "SUCCESS" and check.get("name") == "verify"
+                    and check.get("workflowName", "Verify workspace foundation") == "Verify workspace foundation"):
+                verified = True
+        elif check.get("__typename") == "StatusContext":
+            if check.get("state") in {"PENDING", "EXPECTED"}:
+                pending = True
+            elif check.get("state") != "SUCCESS":
+                raise Blocked("A hosted status failed on the accepted head")
         else:
-            raise Blocked("Hosted checks are pending or failing")
-    if "verify" not in successful_names:
+            raise Blocked("GitHub reported an unknown hosted check type")
+    if pending or not checks:
+        raise Waiting("Hosted checks are still running on this head")
+    if not verified:
         raise Blocked("The application verify job has not passed on this head")
 
 
@@ -348,7 +377,8 @@ def gate_automatic_merge(args):
     if pr["state"] == "MERGED":
         # The delivery helper separately verifies the normal merge and ancestry.
         return
-    if not commit_ancestor(delivery.fetch_base(args.base), args.commit):
+    base = delivery.fetch_base(args.base)
+    if pr.get("baseRefOid") != base or not commit_ancestor(base, args.commit):
         raise Blocked("The integration base advanced after acceptance")
     require_green(pr)
 
@@ -415,7 +445,7 @@ def require_pr(pr, number, branch, base, head):
         raise Blocked("Pull request identity, branches, or approved head changed")
 
 
-def merge_pr(pr, number, branch, base, head):
+def merge_pr(pr, number, branch, base, head, expected_base):
     require_pr(pr, number, branch, base, head)
     if pr["state"] == "MERGED":
         return verify_normal_merge(pr, base, head)
@@ -425,7 +455,7 @@ def merge_pr(pr, number, branch, base, head):
     expected_status = "DRAFT" if pr["isDraft"] else "CLEAN"
     if pr["mergeStateStatus"] != expected_status:
         raise Blocked("GitHub reports that the pull request cannot merge normally")
-    if not commit_ancestor(delivery.fetch_base(base), head):
+    if pr.get("baseRefOid") != expected_base or delivery.fetch_base(base) != expected_base:
         raise Blocked("The integration base advanced after acceptance")
     target = (str(number), "--repo", APP)
     if pr["isDraft"]:
@@ -435,6 +465,8 @@ def merge_pr(pr, number, branch, base, head):
     require_green(ready)
     if ready["state"] != "OPEN" or ready["isDraft"] or ready["mergeStateStatus"] != "CLEAN":
         raise Blocked("The pull request is waiting for checks or review after marking ready")
+    if ready.get("baseRefOid") != expected_base:
+        raise Blocked("The target branch moved while marking the integration ready")
     gh("pr", "merge", *target, "--merge", "--match-head-commit", head)
     return verify_normal_merge(pr_view(number), base, head)
 
@@ -462,7 +494,7 @@ def complete_approved_integration(progress):
         raise Blocked("The approved integration no longer matches its reviewed tree or ancestry")
     if pr["state"] == "OPEN" and delivery.fetch_base(base) != approval["parents"][0]:
         raise Blocked("Frontend advanced beyond the approved integration baseline")
-    merge = merge_pr(pr, pr_number, branch, base, head)
+    merge = merge_pr(pr, pr_number, branch, base, head, approval["parents"][0])
     current = delivery.fetch_base(base)
     if not all(commit_ancestor(commit, current) for commit in approval["dependencies"]):
         raise Blocked("Frontend does not contain the accepted EVENT-02 dependencies")
@@ -488,6 +520,243 @@ def complete_approved_integration(progress):
     progress.event(
         f"integration:{number}:{head}",
         f"Merged backend into frontend and completed issue #{number}. {GITHUB}/pull/{pr_number}",
+    )
+
+
+def integration_identity(job):
+    source, base = job["source"], job["base"]
+    head, source_head = job["head"], job["source_head"]
+    if {source, base} != set(LANES) or not all(SHA.fullmatch(sha) for sha in (head, source_head)):
+        raise Blocked("Integration requires two verified frontend/backend refs")
+    token = f"{job['issue']}-{head[:10]}-{source_head[:10]}"
+    return {
+        "branch": f"INTEGRATION/{source}-into-{base}-auto-{token}",
+        "base": base,
+        "source": source,
+        "head": head,
+        "source_head": source_head,
+        "evidence": f"docs/acceptance/AUTO-INTEGRATION-{token}.md",
+        "marker": f"<!-- photography-automation:integration:{head}:{source_head}:{job['issue']} -->",
+    }
+
+
+def integration_worktree(spec):
+    branch = spec["branch"]
+    root = delivery.CANONICAL_APP_REPO.resolve()
+    path = root / "tmp" / "worktrees" / branch.replace("/", "-")
+    existing = worktrees().get(branch)
+    if existing is None:
+        if path.exists() or path.resolve() != path or delivery.remote_branch_sha(branch):
+            raise Blocked("The reserved integration branch or worktree is already in use")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        git("worktree", "add", "-b", branch, str(path), spec["head"])
+    elif path != existing:
+        raise Blocked("The integration branch has a worktree outside its reserved path")
+    require_idle(path)
+    return path
+
+
+def index_hash(excluded=()):
+    retained = [
+        row for row in git("ls-files", "--stage", "-z").split("\0")
+        if row.partition("\t")[2] not in excluded
+    ]
+    return hashlib.sha256("\0".join(retained).encode()).hexdigest()
+
+
+def overlay_manifest(paths, root):
+    return {
+        path: [delivery.file_mode(root / path), delivery.blob_hash(path)]
+        if (root / path).exists() or (root / path).is_symlink() else None
+        for path in paths
+    }
+
+
+def integration_prompt(job, spec):
+    return (
+        f"Review a prepared {spec['source']} into {spec['base']} merge to unblock "
+        f"{job['ticket']} (issue #{job['issue']}). The scheduler owns Git mutation and "
+        "has already started the two-parent merge in this dedicated worktree. Keep working "
+        "on the integration only. Use one writing builder; independently review "
+        "architecture, privacy/security and QA. Use only proportionate, repository-owned "
+        "tests and runtime checks. Validate contracts, migrations, privacy and authorization, "
+        "npm run verify, audits, web build and Compose config where present. Resolve any "
+        "conflicts by editing files without staging, committing, aborting, fetching, "
+        "pushing or changing Project. Check both lane histories and preserve accepted "
+        f"behavior; the exact parents are {spec['head']} and {spec['source_head']}. "
+        "If integration requires repository changes, scope changes to paths changed "
+        "by either lane since their merge base. For any broader repair report a blocker. "
+        f"Write {spec['evidence']} with both full parent SHAs, conflict decisions, the "
+        "review disposition, exact verification commands and results. Write a standalone "
+        "line AUTOMATION_INTEGRATION_READY only if all required local gates passed. "
+        "A missing, manual or failing gate blocks readiness. Never execute exploitation, "
+        "intrusion or offensive security work. Use defensive tests for supported behavior. "
+        "Return after this one integration review."
+    )
+
+
+def allowed_integration_paths(spec):
+    common = git("merge-base", spec["head"], spec["source_head"])
+    return {
+        name for head in (spec["head"], spec["source_head"])
+        for name in git("diff", "--name-only", "-z", common, head).split("\0")
+        if name
+    }
+
+
+def integration_overlays(spec):
+    paths = {
+        *git("diff", "--name-only", "-z").split("\0"),
+        *git("ls-files", "--others", "--exclude-standard", "-z").split("\0"),
+    } - {""}
+    if not paths.issubset(allowed_integration_paths(spec) | {spec["evidence"]}):
+        raise Blocked("Integration has changes beyond the accepted lane histories")
+    for path in paths:
+        delivery.reject_protected_path(delivery.normalize_repo_path(path))
+        delivery.ensure_safe_symlink(path)
+    return sorted(paths)
+
+
+def integration_pr(branch):
+    prs = github_json(
+        "pr", "list", "--state", "all", "--head", branch, "--limit", "3",
+        fields="number",
+    )
+    if len(prs) > 1:
+        raise Blocked("More than one pull request uses the integration branch")
+    return pr_view(prs[0]["number"]) if prs else None
+
+
+def verify_integration_commit(spec, head):
+    if (
+        git("show", "-s", "--format=%P", head).split() != [spec["head"], spec["source_head"]]
+        or git("show", "-s", "--format=%T", head) != spec["accepted_tree"]
+    ):
+        raise Blocked("The integration commit no longer matches the accepted merge tree and parents")
+
+
+def prepare_integration(job, spec, path, save):
+    delivery.reject_active_git_hooks()
+    local_head = git("rev-parse", "HEAD")
+    if spec.get("accepted_tree"):
+        if local_head == spec["head"]:
+            if git("rev-parse", "--verify", "MERGE_HEAD") != spec["source_head"]:
+                raise Blocked("The reviewed integration no longer has its source parent")
+            if git("write-tree") != spec["accepted_tree"]:
+                raise Blocked("The staged integration differs from the accepted tree")
+            git("commit", "-m", f"integration-{job['issue']}: synchronize {spec['source']} into {spec['base']}")
+            local_head = git("rev-parse", "HEAD")
+        verify_integration_commit(spec, local_head)
+        delivery.require_clean_worktree()
+        return local_head
+
+    if local_head != spec["head"]:
+        raise Blocked("The integration worktree has an unrecognized local commit")
+    merge_head = delivery.run(["git", "rev-parse", "--verify", "MERGE_HEAD"], check=False)
+    if merge_head.returncode != 0:
+        delivery.require_clean_worktree()
+        git_args = [
+            "git", "-c", "rerere.enabled=false", "-c", "merge.autoStash=false",
+            "merge", "--no-commit", "--no-ff", spec["source_head"],
+        ]
+        result = delivery.run(git_args, check=False)
+        if result.returncode not in {0, 1}:
+            raise Blocked("Git could not prepare the two-parent integration")
+        merge_head = delivery.run(["git", "rev-parse", "--verify", "MERGE_HEAD"], check=False)
+    if merge_head.returncode != 0 or merge_head.stdout.strip() != spec["source_head"]:
+        raise Blocked("The pending Git merge does not use the verified source parent")
+    reviewed = spec.get("reviewed_overlays")
+    if reviewed is not None:
+        if index_hash(reviewed) != spec["other_index"] or overlay_manifest(reviewed, path) != reviewed:
+            raise Blocked("Reviewed integration overlays or unrelated staged paths changed")
+        if not set(integration_overlays(spec)).issubset(reviewed):
+            raise Blocked("New files appeared after integration review")
+        git("add", "--all", "--", *reviewed)
+        git("diff", "--cached", "--check")
+        if git("ls-files", "--unmerged"):
+            raise Blocked("The integration still contains unresolved merge conflicts")
+        spec["accepted_tree"] = git("write-tree")
+        save()
+        return prepare_integration(job, spec, path, save)
+    staged = git("ls-files", "--stage", "-z")
+    if spec.get("pre_review_index") is None:
+        spec["pre_review_index"] = hashlib.sha256(staged.encode()).hexdigest()
+        save()
+    if hashlib.sha256(staged.encode()).hexdigest() != spec["pre_review_index"]:
+        raise Blocked("The pending integration index changed outside the scheduler")
+    launch_agent(
+        path, integration_prompt(job, spec),
+        local_state() / f"integration-{job['issue']}.log",
+    )
+    if git("ls-files", "--stage", "-z") != staged:
+        raise Blocked("The integration agent unexpectedly modified the index")
+    evidence_path = path / spec["evidence"]
+    if evidence_path.is_symlink() or not evidence_path.is_file():
+        raise Blocked("Integration review did not produce its acceptance manifest")
+    manifest = evidence_path.read_text()
+    if (
+        spec["head"] not in manifest or spec["source_head"] not in manifest
+        or "AUTOMATION_INTEGRATION_READY" not in manifest.splitlines()
+    ):
+        raise Blocked("The integration has no local acceptance for both exact parents")
+    overlays = integration_overlays(spec)
+    if spec["evidence"] not in overlays:
+        raise Blocked("Integration evidence must be part of the reviewed overlay")
+    spec["reviewed_overlays"] = overlay_manifest(overlays, path)
+    spec["other_index"] = index_hash(overlays)
+    save()
+    return prepare_integration(job, spec, path, save)
+
+
+def integrate(job, active, save, queue, progress):
+    if "integration" not in active:
+        active["integration"] = integration_identity(job)
+        save()
+    spec = active["integration"]
+    branch, base, source = spec["branch"], spec["base"], spec["source"]
+    for existing in queue.open:
+        if (
+            existing.get("baseRefName") == base
+            and (existing.get("headRefName") or "").startswith(f"INTEGRATION/{source}-into-{base}")
+            and existing.get("headRefName") != branch
+        ):
+            raise Blocked(f"The lanes already have an open integration at PR #{existing['number']}")
+    pr = integration_pr(branch)
+    if not pr or pr["state"] != "MERGED":
+        if delivery.fetch_base(base) != spec["head"] or delivery.fetch_base(source) != spec["source_head"]:
+            raise Blocked("A lane advanced after planning the integration")
+    path = integration_worktree(spec)
+    progress.event(
+        f"integration-started:{branch}",
+        f"Checking {source} into {base} for {job['ticket']}. {GITHUB}/issues/{job['issue']}",
+    )
+    with in_worktree(path):
+        head = prepare_integration(job, spec, path, save)
+        if not pr:
+            delivery.push_branch(branch, head)
+            gh(
+                "pr", "create", "--repo", APP, "--base", base, "--head", branch, "--draft",
+                "--title", f"[INTEGRATION] Synchronize {source} into {base} for {job['ticket']}",
+                "--body", (
+                    f"{spec['marker']}\nRefs #{job['issue']}\n\n"
+                    f"Merge parents: {spec['head']} and {spec['source_head']}\n\n"
+                    f"Acceptance evidence: {GITHUB}/blob/{head}/{spec['evidence']}"
+                ),
+            )
+            pr = integration_pr(branch)
+        if not pr or spec["marker"] not in (pr.get("body") or ""):
+            raise Blocked("The integration PR is missing its exact automation identity")
+        number = pr["number"]
+        progress.event(
+            f"integration-published:{number}:{head}",
+            f"Published {source}-to-{base} integration PR #{number}. {GITHUB}/pull/{number}",
+        )
+        merge_pr(pr, number, branch, base, head, spec["head"])
+        if not commit_ancestor(spec["source_head"], delivery.fetch_base(base)):
+            raise Blocked("The merged target does not contain the accepted source history")
+    progress.event(
+        f"integration-merged:{number}:{head}",
+        f"Merged {source} into {base} for {job['ticket']}. {GITHUB}/pull/{number}",
     )
 
 
@@ -616,6 +885,12 @@ def job_prompt(job, attestation):
         "run mark-review. The scheduler handles completion and the next ticket outside this process. "
         "Do not merge, close, reopen, create issues or modify Project outside the ticket helper. "
         "Report legitimate product decisions, regressions or uncovered follow-ups with exact evidence. "
+        f"For confirmed out-of-scope work, have the same builder add {followup_file(job['ticket'])} "
+        "to the acceptance snapshot before attestation. Its optional JSON array has entries with "
+        "key (stable lowercase slug), title, outcome, base (frontend/backend/main), evidence "
+        "(reproducible, sanitized finding), criteria (array of concrete strings), and optional "
+        "revisit (integer original issue number only when an older accepted criterion demonstrably regressed). "
+        "Independent reviewers validate the follow-up evidence. Omit the file if no follow-up is needed. "
         "Never execute exploitation, intrusion or offensive security work. Defensive fixes and tests "
         "for expected authorization and privacy behavior are in scope."
     )
@@ -644,7 +919,8 @@ def read_attestation(job):
     return delivery.load_state(job["ticket"]) if path.is_file() else {}
 
 
-def run_ticket(job, active, save, progress):
+def run_ticket(job, scheduler, save, progress):
+    active = scheduler["active"]
     path = prepare_worktree(job, resuming=active.get("worktree_claimed", False))
     active["worktree_claimed"] = True
     save()
@@ -670,7 +946,252 @@ def run_ticket(job, active, save, progress):
                 f"published:{number}:{attestation['publication_commit']}",
                 f"Published {ticket} for review. {attestation['pull_request_url']}",
             )
+        if attestation.get("phase") not in {"IN_REVIEW", "COMPLETE"}:
+            raise Blocked("The coding session did not finish exact-head acceptance")
+        followups = published_followups(job, attestation)
         finish_ticket(job, attestation, progress)
+        process_followups(job, read_attestation(job), followups, scheduler, save, progress)
+
+
+MAX_FOLLOWUPS = 5
+
+
+def followup_file(ticket):
+    return f"docs/acceptance/{ticket}-FOLLOWUPS.json"
+
+
+def parse_followups(raw):
+    try:
+        entries = json.loads(raw)
+    except (TypeError, ValueError):
+        raise Blocked("Published follow-up manifest is not valid JSON") from None
+    if not isinstance(entries, list) or len(entries) > MAX_FOLLOWUPS:
+        raise Blocked(f"A delivery may record up to {MAX_FOLLOWUPS} follow-ups")
+    seen = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise Blocked("Each follow-up must be a JSON object")
+        key = entry.get("key")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,60}", key) or key in seen:
+            raise Blocked("Each follow-up needs a unique lowercase key")
+        seen.add(key)
+        limits = {"title": 110, "outcome": 600, "evidence": 1200}
+        for field, limit in limits.items():
+            value = entry.get(field)
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                raise Blocked(f"Follow-up {key} has invalid {field}")
+        if "\n" in entry["title"] or "\r" in entry["title"]:
+            raise Blocked("Follow-up titles must fit on one line")
+        criteria = entry.get("criteria")
+        if (
+            not isinstance(criteria, list) or not 1 <= len(criteria) <= 8
+            or any(not isinstance(item, str) or not item.strip() or "\n" in item
+                   or len(item) > 400 for item in criteria)
+        ):
+            raise Blocked(f"Follow-up {key} has invalid acceptance criteria")
+        if entry.get("base") not in delivery.ALLOWED_BASES:
+            raise Blocked("Follow-up has an unrecognized integration branch")
+        revisit = entry.get("revisit")
+        if revisit is not None and (type(revisit) is not int or revisit < 1):
+            raise Blocked("Follow-up revisit must be an existing application issue number")
+    return entries
+
+
+def project_base(number, base):
+    metadata = delivery.project_metadata()
+    project = str(delivery.PROJECT_NUMBER)
+    field_data = delivery.json_output(
+        ["gh", "project", "field-list", project, "--owner", delivery.PROJECT_OWNER, "--format", "json"]
+    )
+    fields = [field for field in field_data["fields"] if field["name"].lower() == "integration branch"]
+    if len(fields) != 1:
+        raise Blocked("Expected one integration branch field on the application Project")
+    field = fields[0]
+    items = project_issues()
+    if number not in items:
+        gh(
+            "project", "item-add", project, "--owner", delivery.PROJECT_OWNER,
+            "--url", f"{GITHUB}/issues/{number}",
+        )
+        items = project_issues()
+    item = items.get(number)
+    if not item:
+        raise Blocked("New issue was not added to the application Project")
+    existing = item.get("integration branch")
+    if existing is not None and existing != base:
+        raise Blocked("The existing follow-up is on a different Project integration branch")
+    if existing != base:
+        if field["type"] == "ProjectV2SingleSelectField":
+            options = [opt["id"] for opt in field.get("options", []) if opt["name"] == base]
+            if len(options) != 1:
+                raise Blocked("There is no unique Project option for the follow-up branch")
+            value = ["--single-select-option-id", options[0]]
+        elif field["type"] == "ProjectV2Field":
+            value = ["--text", base]
+        else:
+            raise Blocked("Unsupported Project integration branch field")
+        gh(
+            "project", "item-edit", "--id", item["id"], "--project-id", metadata["project_id"],
+            "--field-id", field["id"], *value,
+        )
+    live = project_issues().get(number)
+    if not live or live.get("integration branch") != base:
+        raise Blocked("Project failed to store the follow-up integration branch")
+    if not live.get("status"):
+        gh(
+            "project", "item-edit", "--id", live["id"], "--project-id", metadata["project_id"],
+            "--field-id", metadata["status_field_id"],
+            "--single-select-option-id", metadata["status_options"]["Todo"],
+        )
+    delivery.project_item(number)
+
+
+def followup_identity(parent, key):
+    digest = hashlib.sha256(f"{APP}#{parent}:{key}".encode()).hexdigest()
+    return f"AUTO-{int(digest[:12], 16)}", f"<!-- photography-automation:followup:{digest} -->"
+
+
+def issue_by_marker(marker):
+    issues = github_json("issue", "list", "--state", "all", "--limit", "500",
+                         fields="number,title,body,state,author")
+    if len(issues) >= 500:
+        raise Blocked("Cannot deduplicate a follow-up against a truncated issue inventory")
+    matches = [
+        i for i in issues
+        if marker in (i.get("body") or "")
+        and (i.get("author") or {}).get("login") == delivery.PROJECT_OWNER
+    ]
+    if len(matches) > 1:
+        raise Blocked("Multiple issues match the same managed follow-up")
+    return matches[0] if matches else None
+
+
+def add_managed_comment(number, marker, body):
+    if any((comment.get("author") or {}).get("login") == delivery.PROJECT_OWNER
+           and marker in (comment.get("body") or "")
+           for comment in delivery.list_issue_comments(number)):
+        return
+    gh("issue", "comment", str(number), "--repo", APP, "--body", f"{marker}\n{body}")
+
+
+def create_followup(job, head, path, entry):
+    ticket, marker = followup_identity(job["issue"], entry["key"])
+    child = issue_by_marker(marker)
+    title = f"[{ticket}] {entry['title']}"
+    if child is None:
+        source_issue = f"{GITHUB}/issues/{job['issue']}"
+        source_file = f"{GITHUB}/blob/{head}/{path}"
+        revisit = entry.get("revisit")
+        details = [
+            marker, "", "## Outcome", "", entry["outcome"], "",
+            "## Evidence", "", entry["evidence"], "",
+            f"Discovered in {source_issue}. Accepted record: {source_file}.",
+        ]
+        if revisit:
+            details += [f"Repairs the accepted scope of #{revisit}."]
+        details += ["", "## Dependencies", "", "None. The discovery evidence is already accepted.",
+                    "", "## Acceptance criteria", ""]
+        details += [f"- [ ] {criterion}" for criterion in entry["criteria"]]
+        gh("issue", "create", "--repo", APP, "--title", title, "--body", "\n".join(details))
+        child = issue_by_marker(marker)
+    if not child or child["title"] != title:
+        raise Blocked("The follow-up could not be verified against its recorded identity")
+    project_base(child["number"], entry["base"])
+    return child
+
+
+def published_followups(job, attestation):
+    head = attestation["publication_commit"]
+    path = followup_file(job["ticket"])
+    result = delivery.run(["git", "ls-tree", head, "--", path])
+    if not result.stdout.strip():
+        return []
+    if not result.stdout.startswith("100644 blob "):
+        raise Blocked("The published follow-up manifest must be a regular file")
+    return parse_followups(git("show", f"{head}:{path}"))
+
+
+def process_followups(job, attestation, entries, scheduler, save, progress):
+    if attestation.get("phase") != "COMPLETE":
+        raise Blocked("Follow-ups require a completed guarded delivery")
+    head = attestation["publication_commit"]
+    path = followup_file(job["ticket"])
+    revisits = scheduler.setdefault("revisits", {})
+    for entry in entries:
+        revisit = entry.get("revisit")
+        if revisit and str(revisit) not in revisits:
+            old = delivery.issue_data(revisit, require_open=False)
+            old_item = delivery.project_item(revisit)
+            if old["state"] != "CLOSED" or old_item["status"] != "Done" or owner_gate(old):
+                raise Blocked("A revisit needs a previously completed issue without a specific owner gate")
+        child = create_followup(job, head, path, entry)
+        number = child["number"]
+        progress.event(f"follow-up:{number}", f"Created a linked follow-up. {GITHUB}/issues/{number}")
+        if revisit:
+            existing = revisits.setdefault(str(revisit), {"repair": number, "reopened": False})
+            if existing["repair"] != number:
+                raise Blocked(f"Legacy issue #{revisit} already has a managed repair")
+            save()
+            if not existing["reopened"]:
+                reopen_for_repair(revisit, existing)
+                save()
+            progress.event(
+                f"revisit:{revisit}:{number}",
+                f"Revisited issue #{revisit} using repair issue #{number}. {GITHUB}/issues/{revisit}",
+            )
+
+
+def reopen_for_repair(number, record):
+    repair = record["repair"]
+    add_managed_comment(
+        number, f"<!-- photography-automation:revisit:{repair} -->",
+        f"Revisiting this accepted behavior against the evidence in {GITHUB}/issues/{repair}. "
+        "The linked repair is tracked separately so previous merge evidence remains available.",
+    )
+    if delivery.issue_data(number, require_open=False)["state"] == "CLOSED":
+        gh("issue", "reopen", str(number), "--repo", APP)
+    if delivery.issue_data(number, require_open=False)["state"] != "OPEN":
+        raise Blocked("The original issue did not reopen")
+    set_status(number, "In Progress")
+    record["reopened"] = True
+
+
+def reconcile_revisits(queue, scheduler, save, progress):
+    for original, record in scheduler.setdefault("revisits", {}).items():
+        if record.get("finished"):
+            continue
+        number, repair = int(original), record["repair"]
+        if not record["reopened"]:
+            reopen_for_repair(number, record)
+            save()
+        child, item = queue.issues.get(repair), queue.items.get(repair)
+        if not child or not item or child["state"] != "CLOSED" or item["status"] != "Done":
+            continue
+        title = TICKET.match(child["title"])
+        if not title or not delivery.state_path(title[1]).is_file():
+            raise Blocked("The repaired issue has no retained acceptance attestation")
+        accepted = delivery.load_state(title[1])
+        if accepted["phase"] != "COMPLETE" or accepted["issue"] != repair:
+            raise Blocked("The reopened issue is waiting on verified repair completion")
+        pr = pr_view(accepted["pull_request_number"])
+        if pr.get("headRefOid") != accepted["publication_commit"]:
+            raise Blocked("The repair PR head does not match the accepted repair")
+        verify_normal_merge(pr, accepted["base"], accepted["publication_commit"])
+        add_managed_comment(
+            number, f"<!-- photography-automation:repair-completed:{repair} -->",
+            f"Verified the accepted regression repair in {pr['url']}.",
+        )
+        set_status(number, "Done")
+        if delivery.issue_data(number, require_open=False)["state"] == "OPEN":
+            gh("issue", "close", str(number), "--repo", APP, "--reason", "completed")
+        if delivery.issue_data(number, require_open=False)["state"] != "CLOSED":
+            raise Blocked("The revisited issue is still open")
+        progress.event(
+            f"repaired:{number}:{repair}",
+            f"Verified the repair and closed the revisited issue #{number}. {GITHUB}/issues/{number}",
+        )
+        record["finished"] = True
+        save()
 
 
 def event_key(prefix, issue, description):
@@ -689,6 +1210,10 @@ def run_next(progress):
     state_path = local_state() / "scheduler.json"
     state = read_json(state_path, {"active": None, "parked": {}})
     queue = Queue()
+    def save():
+        atomic_json(state_path, state)
+
+    reconcile_revisits(queue, state, save, progress)
     parked = state["parked"]
     for number in list(parked):
         issue = queue.issues.get(int(number))
@@ -698,7 +1223,9 @@ def run_next(progress):
     if active:
         job = active["job"]
     else:
-        plan = queue.plan(excluded={int(number) for number in parked})
+        excluded = {int(number) for number, record in state["revisits"].items()
+                    if not record.get("finished")}
+        plan = queue.plan(excluded=excluded | {int(number) for number in parked})
         job = next(iter(plan["in_review"]), None) or plan["next"]
         if not job:
             causes = "; ".join(f"#{n} {reason}" for n, reason in plan["blocked"][:8])
@@ -710,9 +1237,27 @@ def run_next(progress):
         atomic_json(state_path, state)
     try:
         if job.get("source"):
-            raise Blocked("This ticket needs a reviewed synchronization between frontend and backend")
-        run_ticket(job, state["active"], lambda: atomic_json(state_path, state), progress)
+            integrate(job, state["active"], save, queue, progress)
+        else:
+            run_ticket(job, state, save, progress)
+    except Waiting as exc:
+        number = job["issue"]
+        print(f"Issue #{number}: {exc}", file=sys.stderr)
+        progress.event(event_key("waiting", number, str(exc)),
+                       f"Waiting for hosted checks on {job['ticket']}. {GITHUB}/issues/{number}")
+        now = int(time.time())
+        since = state["active"].setdefault("waiting_since", now)
+        if now - since > 3 * 60 * 60:
+            parked[str(number)] = {"updated": queue.issues[number].get("updatedAt")}
+            state["active"] = None
+            progress.event(
+                f"check-timeout:{number}:{since}",
+                f"Stopped waiting after three hours for {job['ticket']}. {GITHUB}/issues/{number}",
+            )
+        save()
+        return
     except (Blocked, delivery.DeliveryError) as exc:
+        state["active"].pop("waiting_since", None)
         # Remote transport errors and model failures are retried. After three
         # attempts let unrelated ready work continue until the issue changes.
         state["active"]["attempts"] += 1
@@ -745,9 +1290,12 @@ def discord_credential(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["plan", "run"])
+    parser.add_argument("command", choices=["plan", "run", "retry", "alert"])
+    parser.add_argument("--issue", type=int)
     parser.add_argument("--webhook-file", type=Path)
     args = parser.parse_args()
+    if (args.command == "retry") != (args.issue is not None) or (args.issue is not None and args.issue < 1):
+        parser.error("Provide --issue with retry")
     os.umask(0o077)
     if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION"):
         parser.error("Run the scheduler outside OpenCode")
@@ -755,14 +1303,39 @@ def main():
         delivery.APP_REPO = delivery.select_app_worktree(delivery.CANONICAL_APP_REPO)
         delivery.ensure_app_repo()
         delivery.ensure_origin()
-        delivery.ensure_private_repositories()
-        delivery.ensure_project_scope()
         with run_lock():
-            if args.command == "plan":
-                print(json.dumps(Queue().plan(), indent=2))
-            else:
+            if args.command == "retry":
+                path = local_state() / "scheduler.json"
+                state = read_json(path, {"active": None, "parked": {}})
+                state["parked"].pop(str(args.issue), None)
+                atomic_json(path, state)
+                print(f"Issue #{args.issue} can be scheduled again.")
+            elif args.command == "alert":
                 progress = Progress(local_state(), discord_credential(args.webhook_file))
-                run_next(progress)
+                date = delivery.utc_now()[:10]
+                progress.event(f"service-failed:{date}",
+                               "The photography automation service failed. Check its journal on the runner.")
+                progress.send()
+            else:
+                delivery.ensure_private_repositories()
+                delivery.ensure_project_scope()
+                auth = delivery.run(["gh", "auth", "status", "--hostname", "github.com", "--active"])
+                if not re.search(r"account\s+" + re.escape(delivery.PROJECT_OWNER) + r"\b",
+                                 auth.stdout + auth.stderr):
+                    raise Blocked("GitHub CLI must use the configured photography Project owner")
+                if args.command == "plan":
+                    plan = Queue().plan()
+                    approval = APPROVED_INTEGRATION
+                    pr = pr_view(approval["pr"])
+                    plan["approved_integration"] = {
+                        "pull_request": approval["pr"], "accepted_head": approval["head"],
+                        "current_head": pr.get("headRefOid"), "state": pr.get("state"),
+                        "head_matches": pr.get("headRefOid") == approval["head"],
+                    }
+                    print(json.dumps(plan, indent=2))
+                else:
+                    progress = Progress(local_state(), discord_credential(args.webhook_file))
+                    run_next(progress)
     except (Blocked, delivery.DeliveryError, OSError, ValueError) as exc:
         print(f"photography-automation: {exc}", file=sys.stderr)
         return 1

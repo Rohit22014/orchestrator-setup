@@ -46,6 +46,26 @@ This file is intentionally outside the Git repository. It governs OpenCode sessi
 
 Run only one writing agent in a worktree. Separate frontend and backend writers require separate worktrees created from this implementation repository after an approved baseline commit and settled shared contracts.
 
+## Scheduled delivery
+
+`photography-automation` is an optional owner-enabled scheduler outside OpenCode.
+It selects and resumes one ticket at a time. It uses guarded delivery state
+to complete reviewed tickets and verifies the exact PR head, hosted checks,
+and a normal merge. It owns cross-lane integration Git operations, issue
+creation, and regression follow-up transitions. An OpenCode session continues
+to use the normal builder, review, and publication permissions, stops after one
+handoff, and returns control to the scheduler.
+
+For a scheduled lane synchronization, the scheduler starts and finishes the Git
+merge. The assigned builder may edit conflicts and write acceptance evidence
+inside that integration worktree. Independent reviewers verify both lane
+histories and the relevant acceptance checks. The scheduler alone stages the
+reviewed overlay, creates the exact two-parent commit, and completes the PR.
+
+Existing issue-specific consent gates require exact authorization. PR #112
+has the recorded exception for its pinned, reviewed head. The scheduler still
+requires GitHub review or checks when the repository requires them.
+
 ## Runtime cleanup boundaries
 
 - Delegate cleanup only to `runtime-cleanup-coordinator` after the user asks for
