@@ -22,7 +22,8 @@ the existing OpenCode workflow in a retained worktree, and uses the guarded help
 complete exact-head reviews after hosted verification. For cross-lane dependencies it
 prepares and verifies a two-parent integration PR before starting the dependent ticket.
 It files reviewed follow-ups and revisits a closed issue through a linked repair when a
-confirmed regression warrants it. Major milestones go to the configured channel through the existing Discord bot.
+confirmed regression warrants it. The existing Discord bot posts major milestones to
+`#photography-automation`.
 
 PR #112 has a specific automated approval for the reviewed head
 `92365db0358d4684ab84968e6cc5ba1df93635c3`. The runner checks the exact tree, both
@@ -39,10 +40,12 @@ Use a recent GitHub CLI with Projects support. If Node is installed in a
 version manager, put its bin directory on `PATH` in the optional
 `automation.env` file next to the installed `opencode.json`.
 
-Use the existing Discord bot. It needs permission to view and send messages in the
-destination channel. In `/home/rohit/.config/opencode/photography-portfolio-platform-app`,
-make the bot token available as `automation-discord-bot-token` with permissions `0600`.
-Save the destination channel ID as the only line of `automation-discord-channel-id`.
+Give the existing bot permission to view and send messages in `#photography-automation`.
+In `/home/rohit/.config/opencode/photography-portfolio-platform-app`, make the bot token
+available as `automation-discord-bot-token` with permissions `0600`. Store the Discord
+server ID in `automation-discord-guild-id`. The runner looks up the named channel when
+it sends its first message. To select a specific channel directly, store its ID in
+`automation-discord-channel-id`. The runner verifies the name in either case.
 Systemd loads these files as credentials. The scheduled coding session does not receive them.
 
 ```bash
@@ -50,7 +53,7 @@ cd /home/rohit/orchestrator-setup
 bin/photography-automation plan
 bin/photography-automation test-discord \
   --discord-token-file ~/.config/opencode/photography-portfolio-platform-app/automation-discord-bot-token \
-  --discord-channel-id "$(cat ~/.config/opencode/photography-portfolio-platform-app/automation-discord-channel-id)"
+  --discord-guild-id "$(cat ~/.config/opencode/photography-portfolio-platform-app/automation-discord-guild-id)"
 install -d -m 700 ~/.config/systemd/user
 install -m 644 systemd/photography-automation.* systemd/photography-automation-alert.service ~/.config/systemd/user/
 systemctl --user daemon-reload

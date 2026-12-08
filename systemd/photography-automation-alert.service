@@ -6,6 +6,7 @@ Type=oneshot
 WorkingDirectory=%h/orchestrator-setup
 Environment=PATH=%h/.local/bin:%h/.opencode/bin:/usr/local/bin:/usr/bin:/bin
 LoadCredential=discord-bot-token:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-bot-token
+LoadCredential=discord-guild-id:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-guild-id
 LoadCredential=discord-channel-id:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-channel-id
 ExecStart=%h/orchestrator-setup/bin/photography-automation alert
 TimeoutStartSec=30s

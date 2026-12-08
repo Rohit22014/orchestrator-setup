@@ -6,8 +6,8 @@ import json
 import subprocess
 import tempfile
 import unittest
-from types import SimpleNamespace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -105,12 +105,6 @@ class AcceptanceTests(unittest.TestCase):
         with self.assertRaisesRegex(automation.Blocked, "approved head changed"):
             automation.require_pr(pr, approval["pr"], approval["branch"], approval["base"], approval["head"])
 
-    def test_webhook_is_discord_only_and_requires_acknowledgement(self):
-        self.assertTrue(automation.webhook_url("https://discord.com/api/webhooks/123/abc").endswith("?wait=true"))
-        for value in ("http://discord.com/api/webhooks/123/abc", "https://discord.com.evil/api/webhooks/123/abc"):
-            with self.assertRaises(automation.Blocked):
-                automation.webhook_url(value)
-
 
 class IntegrationTests(unittest.TestCase):
     def test_integration_uses_both_parents_and_recovers_reviewed_staging(self):
@@ -203,53 +197,43 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(automation.Waiting):
             automation.require_green(pr)
 
-    def test_discord_persists_unacknowledged_events_without_mentions(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            with patch.object(automation.urllib.request, "build_opener") as build:
-                opener = build.return_value
-                opener.open.side_effect = automation.urllib.error.URLError("disconnected")
-                progress = automation.Progress(
-                    root, automation.DiscordDestination(webhook="https://discord.com/api/webhooks/123/abc"),
-                )
-                progress.event("test", "Finished @everyone")
-                request = opener.open.call_args.args[0]
-                self.assertEqual(json.loads(request.data)["allowed_mentions"], {"parse": []})
-                self.assertEqual(progress.data["pending"], {"test": "Finished @everyone"})
-            with patch.object(automation.urllib.request, "build_opener") as build:
-                response = build.return_value.open.return_value.__enter__.return_value
-                response.status = 200
-                response.read.return_value = b'{"id":"123456789012345679"}'
-                progress = automation.Progress(
-                    root, automation.DiscordDestination(webhook="https://discord.com/api/webhooks/123/abc"),
-                )
-                progress.send()
-                progress.event("test", "Finished @everyone")
-                build.return_value.open.assert_called_once()
-                self.assertEqual(progress.data, {"sent": ["test"], "pending": {}})
-
-
 class DiscordBotTests(unittest.TestCase):
     channel = "123456789012345678"
+    guild = "123456789012345680"
     token = "example.bot-token.for-test"
 
-    def test_post_uses_existing_bot_and_acknowledges_its_configured_channel(self):
+    def response(self, message):
+        handle = unittest.mock.MagicMock()
+        handle.__enter__.return_value = handle
+        handle.status = 200
+        handle.read.return_value = json.dumps(message).encode()
+        return handle
+
+    def channel_data(self, **overrides):
+        return {"id": self.channel, "type": 0, "name": "photography-automation",
+                "guild_id": self.guild, **overrides}
+
+    def message(self):
+        return self.response({"id": "123456789012345679", "channel_id": self.channel})
+
+    def test_post_resolves_the_named_channel_in_the_configured_server(self):
         with tempfile.TemporaryDirectory() as directory:
-            destination = automation.DiscordDestination(token=self.token, channel=self.channel)
+            destination = automation.DiscordDestination(token=self.token, guild=self.guild)
             progress = automation.Progress(Path(directory), destination)
             with patch.object(automation.urllib.request, "build_opener") as build:
                 opener = build.return_value
-                response = opener.open.return_value.__enter__.return_value
-                response.status = 200
-                response.read.return_value = json.dumps({
-                    "id": "123456789012345679", "channel_id": self.channel,
-                }).encode()
+                opener.open.side_effect = [
+                    self.response([self.channel_data(name="general"), self.channel_data()]),
+                    self.message(),
+                ]
                 progress.event("merged:23", "Merged @everyone")
-                request = opener.open.call_args.args[0]
-                self.assertEqual(request.get_method(), "POST")
-                self.assertEqual(request.full_url, f"https://discord.com/api/v10/channels/{self.channel}/messages")
-                self.assertEqual(request.get_header("Authorization"), f"Bot {self.token}")
-                payload = json.loads(request.data)
+                get, post = [record.args[0] for record in opener.open.call_args_list]
+                self.assertEqual(get.get_method(), "GET")
+                self.assertEqual(get.full_url, f"https://discord.com/api/v10/guilds/{self.guild}/channels")
+                self.assertEqual(post.get_method(), "POST")
+                self.assertEqual(post.full_url, f"https://discord.com/api/v10/channels/{self.channel}/messages")
+                self.assertEqual(post.get_header("Authorization"), f"Bot {self.token}")
+                payload = json.loads(post.data)
                 self.assertEqual(payload["allowed_mentions"], {"parse": []})
                 self.assertTrue(payload["enforce_nonce"])
                 self.assertEqual(len(payload["nonce"]), 24)
@@ -257,33 +241,83 @@ class DiscordBotTests(unittest.TestCase):
                 self.assertEqual(progress.data, {"sent": ["merged:23"], "pending": {}})
                 self.assertNotIn(self.token, progress.path.read_text())
 
+    def test_channel_id_does_not_send_to_a_renamed_channel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            destination = automation.DiscordDestination(token=self.token, channel=self.channel)
+            progress = automation.Progress(Path(directory), destination)
+            with patch.object(automation.urllib.request, "build_opener") as build:
+                opener = build.return_value
+                opener.open.return_value = self.response(self.channel_data(name="general"))
+                progress.event("merged:23", "Merged ticket 23")
+                opener.open.assert_called_once()
+                self.assertEqual(opener.open.call_args.args[0].get_method(), "GET")
+            self.assertEqual(progress.data["pending"], {"merged:23": "Merged ticket 23"})
+
+    def test_similarly_named_channels_and_duplicate_text_channels_do_not_receive_posts(self):
+        for channels in (
+            [self.channel_data(name="photography-automation-test")],
+            [self.channel_data(), self.channel_data(id="123456789012345681")],
+        ):
+            with self.subTest(channels=channels):
+                destination = automation.DiscordDestination(token=self.token, guild=self.guild)
+                opener = unittest.mock.Mock()
+                opener.open.return_value = self.response(channels)
+                with self.assertRaisesRegex(automation.Blocked, "one matching text channel"):
+                    destination.resolve(opener)
+                opener.open.assert_called_once()
+
     def test_rate_limit_retains_messages_and_waits_until_retry_after(self):
         with tempfile.TemporaryDirectory() as directory:
             destination = automation.DiscordDestination(token=self.token, channel=self.channel)
             progress = automation.Progress(Path(directory), destination)
             error = automation.urllib.error.HTTPError(
-                destination.url, 429, "Rate limited", {"Retry-After": "120"}, None,
+                f"https://discord.com/api/v10/channels/{self.channel}/messages", 429,
+                "Rate limited", {"Retry-After": "120"}, None,
             )
             with (
                 patch.object(automation.urllib.request, "build_opener") as build,
                 patch.object(automation.time, "time", return_value=1000),
             ):
-                build.return_value.open.side_effect = error
+                build.return_value.open.side_effect = [self.response(self.channel_data()), error]
                 progress.event("first", "First milestone")
                 progress.event("second", "Second milestone")
-                build.return_value.open.assert_called_once()
+                self.assertEqual(build.return_value.open.call_count, 2)
             self.assertEqual(progress.data["retry_at"], 1120)
             self.assertEqual(len(progress.data["pending"]), 2)
+
+    def test_lost_response_is_retried_with_the_original_nonce(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = automation.DiscordDestination(token=self.token, channel=self.channel)
+            root = Path(directory)
+            with patch.object(automation.urllib.request, "build_opener") as build:
+                opener = build.return_value
+                opener.open.side_effect = [
+                    self.response(self.channel_data()), automation.urllib.error.URLError("disconnected"),
+                ]
+                progress = automation.Progress(root, first)
+                progress.event("verified", "Verified")
+                self.assertEqual(progress.data["pending"], {"verified": "Verified"})
+                nonce = json.loads(opener.open.call_args.args[0].data)["nonce"]
+            second = automation.DiscordDestination(token=self.token, channel=self.channel)
+            with patch.object(automation.urllib.request, "build_opener") as build:
+                opener = build.return_value
+                opener.open.side_effect = [self.response(self.channel_data()), self.message()]
+                progress = automation.Progress(root, second)
+                progress.send()
+                progress.event("verified", "Verified")
+                self.assertEqual(opener.open.call_count, 2)
+                self.assertEqual(json.loads(opener.open.call_args.args[0].data)["nonce"], nonce)
+                self.assertEqual(progress.data, {"sent": ["verified"], "pending": {}})
 
     def test_bot_token_is_loaded_from_a_private_credential(self):
         with tempfile.TemporaryDirectory() as directory:
             token = Path(directory) / "discord-bot-token"
             token.write_text(self.token)
             token.chmod(0o600)
-            (token.parent / "discord-channel-id").write_text(self.channel + "\n")
-            args = SimpleNamespace(webhook_file=None, discord_token_file=None, discord_channel_id=None)
+            (token.parent / "discord-guild-id").write_text(self.guild + "\n")
+            args = SimpleNamespace(discord_token_file=None, discord_channel_id=None, discord_guild_id=None)
             with patch.dict(automation.os.environ, {"CREDENTIALS_DIRECTORY": directory}):
-                self.assertEqual(automation.discord_destination(args).channel, self.channel)
+                self.assertEqual(automation.discord_destination(args).guild, self.guild)
                 token.chmod(0o644)
                 with self.assertRaisesRegex(automation.Blocked, "private readable file"):
                     automation.discord_destination(args)

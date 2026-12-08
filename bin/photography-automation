@@ -16,7 +16,6 @@ import subprocess
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
@@ -104,17 +103,15 @@ def read_json(path, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
-def webhook_url(value):
-    parsed = urllib.parse.urlsplit(value)
-    if (
-        parsed.scheme != "https"
-        or parsed.netloc != "discord.com"
-        or not re.fullmatch(r"/api(?:/v\d+)?/webhooks/\d+/[A-Za-z0-9_-]+", parsed.path)
-        or parsed.query
-        or parsed.fragment
-    ):
-        raise Blocked("The configured Discord URL must be a discord.com incoming webhook")
-    return value + "?wait=true"
+DISCORD_API = "https://discord.com/api/v10"
+DISCORD_CHANNEL = "photography-automation"
+
+
+def discord_id(value):
+    return (
+        isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{16,19}", value)
+        and int(value) < 2**64
+    )
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -123,36 +120,73 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class DiscordDestination:
-    def __init__(self, *, webhook=None, token=None, channel=None):
-        self.channel = channel
-        self.headers = {"Content-Type": "application/json", "User-Agent": "PhotographyOrchestrator/1.0"}
-        if webhook is not None:
-            self.url = webhook_url(webhook)
+    def __init__(self, *, token, channel=None, guild=None):
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]{10,256}", token):
+            raise Blocked("The Discord bot token credential is empty or malformed")
+        if channel is None and guild is None:
+            raise Blocked(f"Configure the Discord server ID or the channel ID for #{DISCORD_CHANNEL}")
+        if (channel is not None and not discord_id(channel)) or (guild is not None and not discord_id(guild)):
+            raise Blocked("Discord server and channel IDs must be valid snowflakes")
+        self.requested_channel = channel
+        self.guild = guild
+        self.channel = None
+        self.headers = {
+            "Authorization": f"Bot {token}", "Content-Type": "application/json",
+            "User-Agent": "PhotographyOrchestrator/1.0",
+        }
+
+    def resolve(self, opener):
+        if self.channel is not None:
+            return
+        if self.requested_channel is not None:
+            route = f"/channels/{self.requested_channel}"
         else:
-            if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._-]{10,256}", token):
-                raise Blocked("The Discord bot token credential is empty or malformed")
-            if not isinstance(channel, str) or not re.fullmatch(r"[1-9][0-9]{16,19}", channel) or int(channel) >= 2**64:
-                raise Blocked("The Discord channel credential must contain one channel ID")
-            self.url = f"https://discord.com/api/v10/channels/{channel}/messages"
-            self.headers["Authorization"] = f"Bot {token}"
+            route = f"/guilds/{self.guild}/channels"
+        lookup = urllib.request.Request(DISCORD_API + route, headers=self.headers, method="GET")
+        with opener.open(lookup, timeout=10) as response:
+            if response.status != 200:
+                raise Blocked("Discord did not acknowledge the channel lookup")
+            data = json.load(response)
+        if self.requested_channel is not None and isinstance(data, dict):
+            channels = [data]
+        elif self.requested_channel is None and isinstance(data, list):
+            channels = data
+        else:
+            raise Blocked("Discord returned an unexpected channel lookup result")
+        matches = [
+            entry["id"] for entry in channels
+            if isinstance(entry, dict)
+            and entry.get("name") == DISCORD_CHANNEL
+            and entry.get("type") in (0, 5)
+            and discord_id(entry.get("id"))
+            and (self.requested_channel is None or entry["id"] == self.requested_channel)
+            and (self.guild is None or entry.get("guild_id", self.guild) == self.guild)
+        ]
+        if len(matches) != 1:
+            raise Blocked(f"Discord must have one matching text channel named #{DISCORD_CHANNEL}")
+        self.channel = matches[0]
 
     def request(self, key, message):
-        payload = {"content": message, "allowed_mentions": {"parse": []}, "flags": 4}
-        if self.channel is not None:
-            # Discord deduplicates messages retried immediately after a lost response.
-            payload["nonce"] = hashlib.sha256(f"{APP}:{self.channel}:{key}".encode()).hexdigest()[:24]
-            payload["enforce_nonce"] = True
-        return urllib.request.Request(
-            self.url, data=json.dumps(payload).encode(), headers=self.headers, method="POST",
-        )
+        if self.channel is None:
+            raise Blocked("Verify the Discord destination before sending")
+        url = f"{DISCORD_API}/channels/{self.channel}/messages"
+        payload = {
+            "content": message,
+            "allowed_mentions": {"parse": []},
+            "flags": 4,
+            # Avoid duplicate messages after an uncertain or interrupted response.
+            "nonce": hashlib.sha256(f"{APP}:{self.channel}:{key}".encode()).hexdigest()[:24],
+            "enforce_nonce": True,
+        }
+        return urllib.request.Request(url, data=json.dumps(payload).encode(), headers=self.headers, method="POST")
 
     def acknowledge(self, response):
         if response.status not in {200, 201}:
             raise Blocked("Discord did not acknowledge a progress message")
         result = json.load(response)
-        if not isinstance(result, dict) or not re.fullmatch(r"[1-9][0-9]{16,19}", str(result.get("id"))):
+        if not isinstance(result, dict) or not discord_id(result.get("id")):
             raise Blocked("Discord did not return a message ID")
-        if self.channel is not None and result.get("channel_id") != self.channel:
+        if result.get("channel_id") != self.channel:
             raise Blocked("Discord acknowledged a message for an unexpected channel")
 
 
@@ -170,6 +204,7 @@ class Progress:
         opener = urllib.request.build_opener(NoRedirect())
         for key, message in list(self.data["pending"].items()):
             try:
+                self.destination.resolve(opener)
                 request = self.destination.request(key, message)
                 with opener.open(request, timeout=10) as response:
                     self.destination.acknowledge(response)
@@ -181,7 +216,10 @@ class Progress:
                     atomic_json(self.path, self.data)
                 print(f"Discord returned HTTP {error.code}. Progress remains queued.", file=sys.stderr)
                 return
-            except (urllib.error.URLError, TimeoutError, ValueError, Blocked):
+            except Blocked as error:
+                print(f"{error}. Progress remains queued.", file=sys.stderr)
+                return
+            except (urllib.error.URLError, TimeoutError, ValueError):
                 print("Discord delivery deferred. Progress remains queued.", file=sys.stderr)
                 return
             self.data["sent"].append(key)
@@ -970,8 +1008,7 @@ def launch_agent(path, prompt, log_file):
     if not wrapper.is_file():
         raise Blocked("The installed OpenCode wrapper is unavailable")
     env = os.environ.copy()
-    for name in ("CREDENTIALS_DIRECTORY", "DISCORD_BOT_TOKEN", "DISCORD_WEBHOOK_URL",
-                 "PHOTOGRAPHY_DISCORD_WEBHOOK_URL"):
+    for name in ("CREDENTIALS_DIRECTORY", "DISCORD_BOT_TOKEN"):
         env.pop(name, None)
     env["PHOTOGRAPHY_AUTOMATION_WORKTREE"] = str(path)
     command = [str(wrapper), "run", "--agent", "orchestrator", "--auto", "--format", "json", prompt]
@@ -1499,20 +1536,22 @@ def credential(path, label, *, private=True):
 
 
 def discord_destination(args):
-    if args.webhook_file:
-        return DiscordDestination(webhook=credential(args.webhook_file, "Discord webhook credential"))
-    if args.discord_token_file and args.discord_channel_id:
+    if args.discord_token_file:
         return DiscordDestination(
             token=credential(args.discord_token_file, "Discord bot token credential"),
-            channel=args.discord_channel_id,
+            channel=args.discord_channel_id, guild=args.discord_guild_id,
         )
     credentials = os.environ.get("CREDENTIALS_DIRECTORY")
     if not credentials:
-        raise Blocked("Configure runner credentials for the existing Discord bot and its channel")
+        raise Blocked("Configure runner credentials for the existing Discord bot and its destination")
     directory = Path(credentials)
+    token_file = directory / "discord-bot-token"
+    channel_file = directory / "discord-channel-id"
+    guild_file = directory / "discord-guild-id"
     return DiscordDestination(
-        token=credential(directory / "discord-bot-token", "Discord bot token credential"),
-        channel=credential(directory / "discord-channel-id", "Discord channel ID", private=False),
+        token=credential(token_file, "Discord bot token credential"),
+        channel=credential(channel_file, "Discord channel ID", private=False) if channel_file.exists() else None,
+        guild=credential(guild_file, "Discord server ID", private=False) if guild_file.exists() else None,
     )
 
 
@@ -1522,11 +1561,10 @@ def main():
     parser.add_argument("--issue", type=int)
     parser.add_argument("--discord-token-file", type=Path)
     parser.add_argument("--discord-channel-id")
-    parser.add_argument("--webhook-file", type=Path)
+    parser.add_argument("--discord-guild-id")
     args = parser.parse_args()
-    bot_flags = [args.discord_token_file, args.discord_channel_id]
-    if (any(bot_flags) and not all(bot_flags)) or (args.webhook_file and any(bot_flags)):
-        parser.error("Provide both Discord bot options, or provide a webhook file")
+    if bool(args.discord_token_file) != bool(args.discord_channel_id or args.discord_guild_id):
+        parser.error("Provide --discord-token-file with a Discord server or channel ID")
     if (args.command == "retry") != (args.issue is not None) or (args.issue is not None and args.issue < 1):
         parser.error("Provide --issue with retry")
     os.umask(0o077)
@@ -1547,7 +1585,7 @@ def main():
                 progress = Progress(local_state(), discord_destination(args))
                 if args.command == "test-discord":
                     key = f"discord-test:{time.time_ns()}"
-                    progress.event(key, "Photography automation Discord connection verified.")
+                    progress.event(key, f"Photography automation is connected to #{DISCORD_CHANNEL}.")
                     if key not in progress.data["sent"]:
                         raise Blocked("Discord has not acknowledged the test message")
                 else:
