@@ -65,6 +65,10 @@ class HostedFailure(Blocked):
     """The application verify workflow failed at the exact published head."""
 
 
+class LaneIntegrationPending(Waiting):
+    """Another open PR is already integrating the required branches."""
+
+
 def github_json(*args, fields):
     return delivery.json_output(["gh", *args, "--repo", APP, "--json", fields])
 
@@ -869,11 +873,19 @@ def integrate(job, active, save, queue, progress):
     branch, base, source = spec["branch"], spec["base"], spec["source"]
     for existing in queue.open:
         if (
-            existing.get("baseRefName") == base
+            existing.get("isCrossRepository") is False
+            and existing.get("baseRefName") == base
             and (existing.get("headRefName") or "").startswith(f"INTEGRATION/{source}-into-{base}")
             and existing.get("headRefName") != branch
         ):
-            raise Blocked(f"The lanes already have an open integration at PR #{existing['number']}")
+            active["blocking_integration"] = {
+                "number": existing["number"],
+                "headRefOid": existing["headRefOid"],
+                "headRefName": existing["headRefName"],
+                "baseRefName": base,
+            }
+            raise LaneIntegrationPending(f"PR #{existing['number']} already integrates {source} into {base}")
+    active.pop("blocking_integration", None)
     pr = integration_pr(branch)
     if not pr or pr["state"] != "MERGED":
         if delivery.fetch_base(base) != spec["head"] or delivery.fetch_base(source) != spec["source_head"]:
@@ -1544,11 +1556,40 @@ def ready_parked_pr(watch):
     return True
 
 
+def integration_input_changed(queue, active):
+    job = active.get("job", {})
+    source, base = job.get("source"), job.get("base")
+    if not source or not base:
+        return False
+
+    wait = active.get("blocking_integration")
+    if wait and not any(all(pr.get(key) == value for key, value in wait.items()) for pr in queue.open):
+        return True
+
+    # A worktree with a published PR must resume that exact integration, even
+    # after a lane advances. The retained-PR checks decide whether it can merge.
+    owned_branch = (active.get("integration") or {}).get("branch")
+    if active.get("watch_pr") or (owned_branch and any(
+        pr.get("headRefName") == owned_branch and pr.get("isCrossRepository") is False
+        for pr in [*queue.open, *queue.merged]
+    )):
+        return False
+
+    return (
+        queue.heads.get(base) != job.get("head")
+        or queue.heads.get(source) != job.get("source_head")
+    )
+
+
 def wake_parked(state, queue):
     for number, entry in list(state["parked"].items()):
         issue = queue.issues.get(int(number))
         watch = entry.get("watch_pr")
-        if issue and (issue.get("updatedAt") != entry["updated"] or (watch and ready_parked_pr(watch))):
+        if issue and (
+            issue.get("updatedAt") != entry["updated"]
+            or (watch and ready_parked_pr(watch))
+            or integration_input_changed(queue, entry.get("active") or {})
+        ):
             queue_again(state, number)
 
 
@@ -1562,6 +1603,7 @@ def activate_job(state, job):
     ):
         prior.pop("integration", None)
         prior.pop("watch_pr", None)
+    prior.pop("blocking_integration", None)
     prior.pop("waiting_since", None)
     state["active"] = {**prior, "job": job, "attempts": 0}
 
@@ -1583,6 +1625,11 @@ def run_next(progress):
     reconcile_revisits(queue, state, save, progress)
     wake_parked(state, queue)
     active = state["active"]
+    if active and integration_input_changed(queue, active):
+        number = str(active["job"]["issue"])
+        state.setdefault("resume", {})[number] = active
+        state["active"] = active = None
+        save()
     if active:
         job = active["job"]
     else:
@@ -1603,6 +1650,17 @@ def run_next(progress):
             integrate(job, state["active"], save, queue, progress)
         else:
             run_ticket(job, state, save, progress)
+    except LaneIntegrationPending as exc:
+        number = job["issue"]
+        pr = state["active"]["blocking_integration"]["number"]
+        print(f"Issue #{number}: {exc}", file=sys.stderr)
+        park_issue(state, queue.issues.get(number, {}))
+        save()
+        progress.event(
+            f"waiting-for-integration:{number}:{pr}",
+            f"{job['ticket']} is waiting on the existing lane integration. {GITHUB}/pull/{pr}",
+        )
+        return
     except Waiting as exc:
         number = job["issue"]
         print(f"Issue #{number}: {exc}", file=sys.stderr)

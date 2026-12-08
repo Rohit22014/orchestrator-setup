@@ -391,5 +391,89 @@ class ParkedTicketTests(unittest.TestCase):
         self.assertEqual(state["active"]["attempts"], 0)
 
 
+
+class LaneHandoffTests(unittest.TestCase):
+    def test_external_integration_unblocks_dependent_ticket_without_touching_its_issue(self):
+        target, source, merged = "a" * 40, "b" * 40, "c" * 40
+        dependency = "d" * 40
+        queue = automation.Queue.__new__(automation.Queue)
+        queue.heads = {"frontend": target, "backend": source}
+        queue.items = {
+            23: {"status": "In Progress", "integration branch": "frontend"},
+            42: {"status": "Todo", "integration branch": "backend"},
+            104: {"status": "Done", "integration branch": "backend"},
+        }
+        owner = {"login": automation.delivery.PROJECT_OWNER}
+        queue.issues = {
+            23: {
+                "number": 23, "title": "[EVENT-02] Event editor", "state": "OPEN",
+                "author": owner, "labels": [], "updatedAt": "unchanged",
+                "body": "## Dependencies\n- #104",
+            },
+            42: {
+                "number": 42, "title": "[QA-01] Backend tests", "state": "OPEN",
+                "author": owner, "labels": [], "updatedAt": "unchanged",
+                "body": "## Dependencies\nNone.",
+            },
+            104: {"number": 104, "title": "[BUG-02] Backend repair", "state": "CLOSED"},
+        }
+        queue.merged = [{
+            "number": 105, "baseRefName": "backend", "headRefName": "BUG-02/repair",
+            "body": "Refs #104", "mergeCommit": {"oid": dependency}, "isCrossRepository": False,
+        }]
+        queue.open = [{
+            "number": 112, "baseRefName": "frontend", "headRefName": "INTEGRATION/backend-into-frontend-for-event-02",
+            "headRefOid": "e" * 40, "isCrossRepository": False,
+        }]
+        executed = []
+
+        def run_ticket(job, scheduler, save, progress):
+            executed.append(job)
+            queue.issues[job["issue"]]["state"] = "CLOSED"
+
+        with tempfile.TemporaryDirectory() as directory:
+            progress = unittest.mock.Mock()
+            root = Path(directory)
+            with (
+                patch.object(automation, "local_state", return_value=root),
+                patch.object(automation, "complete_approved_integration"),
+                patch.object(automation, "Queue", return_value=queue),
+                patch.object(automation, "commit_ancestor", side_effect=lambda commit, ref: (
+                    commit == dependency and ref in {source, merged}
+                )),
+                patch.object(automation, "run_ticket", side_effect=run_ticket),
+                patch.object(automation, "integration_pr") as integration_pr,
+            ):
+                automation.run_next(progress)
+                state = automation.read_json(root / "scheduler.json", {})
+                self.assertEqual(state["parked"]["23"]["active"]["blocking_integration"]["number"], 112)
+                automation.run_next(progress)
+                self.assertEqual([job["issue"] for job in executed], [42])
+                queue.open.clear()
+                queue.heads["frontend"] = merged
+                automation.run_next(progress)
+                integration_pr.assert_not_called()
+            self.assertEqual([job["issue"] for job in executed], [42, 23])
+            self.assertEqual(executed[-1]["head"], merged)
+            self.assertNotIn("source", executed[-1])
+            self.assertEqual(queue.issues[23]["updatedAt"], "unchanged")
+
+    def test_published_integration_with_unrecorded_pr_keeps_its_exact_worktree(self):
+        job = {
+            "issue": 23, "ticket": "EVENT-02", "base": "frontend", "source": "backend",
+            "head": "a" * 40, "source_head": "b" * 40,
+        }
+        integration = automation.integration_identity(job)
+        active = {"job": job, "integration": integration}
+        queue = SimpleNamespace(
+            heads={"frontend": job["head"], "backend": "c" * 40},
+            open=[{"headRefName": integration["branch"], "isCrossRepository": False}],
+            merged=[],
+        )
+        self.assertFalse(automation.integration_input_changed(queue, active))
+        queue.open.clear()
+        self.assertTrue(automation.integration_input_changed(queue, active))
+
+
 if __name__ == "__main__":
     unittest.main()

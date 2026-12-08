@@ -21,6 +21,9 @@ It selects dependency-ready issues from Project 1, resumes interrupted work, lau
 the existing OpenCode workflow in a retained worktree, and uses the guarded helper to
 complete exact-head reviews after hosted verification. For cross-lane dependencies it
 prepares and verifies a two-parent integration PR before starting the dependent ticket.
+If an integration PR already covers the same lane change, the runner waits for that
+PR, keeps working on independent tickets, and rechecks the dependency when the
+lanes advance or the existing PR closes.
 It files reviewed follow-ups and revisits a closed issue through a linked repair when a
 confirmed regression warrants it. The existing Discord bot posts major milestones to
 `#photography-automation`.
