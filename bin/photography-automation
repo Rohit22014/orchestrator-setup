@@ -1581,10 +1581,102 @@ def integration_input_changed(queue, active):
     )
 
 
+def current_ticket_attestation(queue, number):
+    issue, item = queue.issues.get(number), queue.items.get(number)
+    if not issue or issue["state"] != "OPEN" or not item:
+        return None
+    key = TICKET.match(issue["title"])
+    base = item.get("integration branch")
+    if not key or base not in queue.heads or item.get("status") not in {"In Review", "In Progress", "Todo"}:
+        return None
+    job = {"issue": number, "ticket": key[1], "base": base, "head": queue.heads[base]}
+    state = read_attestation(job)
+    if (
+        state.get("issue") != number or state.get("ticket") != key[1] or state.get("base") != base
+        or state.get("phase") not in {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW"}
+        or state.get("pending_amendment") or state.get("pending_ci_repair")
+        or type(state.get("pull_request_number")) is not int
+        or not SHA.fullmatch(state.get("publication_commit") or "")
+    ):
+        return None
+    return job, state
+
+
+def refresh_parked_watch(queue, number, entry):
+    active = entry.get("active") or {}
+    if (active.get("job") or {}).get("source") or active.get("dependency_incident"):
+        return entry.get("watch_pr")
+    current = current_ticket_attestation(queue, number)
+    if current is None:
+        return entry.get("watch_pr")
+    _, attestation = current
+    pr_number = attestation["pull_request_number"]
+    head = attestation["publication_commit"]
+    pr = next((candidate for candidate in [*queue.open, *queue.merged]
+               if candidate.get("number") == pr_number), None)
+    if not pr or (
+        pr.get("headRefOid") != head or pr.get("headRefName") != attestation["branch"]
+        or pr.get("baseRefName") != attestation["base"] or pr.get("isCrossRepository") is not False
+    ):
+        return None
+    if pr in queue.open and not commit_ancestor(queue.heads[attestation["base"]], head):
+        return None
+    watch = {"number": pr_number, "head": head}
+    if entry.get("watch_pr") != watch:
+        entry["watch_pr"] = watch
+        active["watch_pr"] = watch
+        if (active.get("ci_repair") or {}).get("head") != head:
+            active.pop("ci_repair", None)
+    return watch
+
+
+def choose_reviewed_merge(queue, state, progress):
+    """Prioritize exact accepted merges when no worker is running in this tick."""
+    for number, item in sorted(queue.items.items()):
+        if item.get("status") != "In Review":
+            continue
+        current = current_ticket_attestation(queue, number)
+        if current is None:
+            continue
+        job, attestation = current
+        if attestation["phase"] != "IN_REVIEW":
+            continue
+        active = state["active"] or {}
+        if str(number) in state["parked"] or (
+            (active.get("job") or {}).get("issue") == number and active.get("ci_repair")
+        ):
+            continue
+        args = ticket_identity(job)
+        args.pr = attestation["pull_request_number"]
+        args.commit = attestation["publication_commit"]
+        try:
+            pr = pr_view(args.pr)
+            require_pr(pr, args.pr, attestation["branch"], args.base, args.commit)
+            gate_automatic_merge(args)
+        except (Waiting, HostedFailure):
+            continue
+        except Blocked as error:
+            reason = str(error)
+            progress.event(
+                event_key("merge-gate", number, f"{args.commit}:{reason}"),
+                f"PR #{args.pr} is waiting to merge. {reason}. {GITHUB}/pull/{args.pr}",
+            )
+            continue
+        except delivery.DeliveryError as error:
+            print(f"Merge preflight for PR #{args.pr}: {error}", file=sys.stderr)
+            continue
+        return job
+    return None
+
+
 def wake_parked(state, queue):
     for number, entry in list(state["parked"].items()):
         issue = queue.issues.get(int(number))
-        watch = entry.get("watch_pr")
+        try:
+            watch = refresh_parked_watch(queue, int(number), entry)
+        except (Blocked, delivery.DeliveryError) as error:
+            print(f"Parked issue #{number}: {error}", file=sys.stderr)
+            watch = None
         if issue and (
             issue.get("updatedAt") != entry["updated"]
             or (watch and ready_parked_pr(watch))
@@ -1605,6 +1697,10 @@ def activate_job(state, job):
         prior.pop("watch_pr", None)
     prior.pop("blocking_integration", None)
     prior.pop("waiting_since", None)
+    # A suspended writer needs its original baseline to resume safely. The
+    # delivery and final merge checks still inspect the live integration tip.
+    if prior.get("worktree_claimed") and not job.get("source") and old.get("head"):
+        job = {**job, "head": old["head"]}
     state["active"] = {**prior, "job": job, "attempts": 0}
 
 
@@ -1625,6 +1721,13 @@ def run_next(progress):
     reconcile_revisits(queue, state, save, progress)
     wake_parked(state, queue)
     active = state["active"]
+    merge_job = choose_reviewed_merge(queue, state, progress)
+    if merge_job and (not active or active["job"]["issue"] != merge_job["issue"]):
+        if active:
+            state.setdefault("resume", {})[str(active["job"]["issue"])] = active
+        activate_job(state, merge_job)
+        active = state["active"]
+        save()
     if active and integration_input_changed(queue, active):
         number = str(active["job"]["issue"])
         state.setdefault("resume", {})[number] = active

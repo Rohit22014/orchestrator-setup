@@ -384,7 +384,7 @@ class ParkedTicketTests(unittest.TestCase):
         automation.park_issue(state, issue, watch=True)
         self.assertIsNone(state["active"])
         with patch.object(automation, "ready_parked_pr", return_value=True):
-            automation.wake_parked(state, SimpleNamespace(issues={23: issue}))
+            automation.wake_parked(state, SimpleNamespace(issues={23: issue}, items={}))
         automation.activate_job(state, job)
         self.assertTrue(state["active"]["worktree_claimed"])
         self.assertEqual(state["active"]["worktree_path"], "/app/tmp/EVENT-02")
@@ -473,6 +473,96 @@ class LaneHandoffTests(unittest.TestCase):
         self.assertFalse(automation.integration_input_changed(queue, active))
         queue.open.clear()
         self.assertTrue(automation.integration_input_changed(queue, active))
+
+
+
+class MergeReconciliationTests(unittest.TestCase):
+    def make_queue(self, head, *, second_head=None):
+        queue = automation.Queue.__new__(automation.Queue)
+        queue.heads = {"frontend": "a" * 40}
+        queue.issues = {}
+        queue.items = {}
+        queue.open = []
+        queue.merged = []
+        owner = {"login": automation.delivery.PROJECT_OWNER}
+        for issue, pr, ticket, commit in ((23, 113, "EVENT-02", head), (35, 114, "ADMIN-02", second_head)):
+            if not commit:
+                continue
+            queue.issues[issue] = {
+                "number": issue, "title": f"[{ticket}] Implementation",
+                "state": "OPEN", "updatedAt": "unchanged", "author": owner,
+            }
+            queue.items[issue] = {"status": "In Review", "integration branch": "frontend"}
+            queue.open.append({
+                "number": pr, "headRefName": f"{ticket}/automated-delivery",
+                "baseRefName": "frontend", "headRefOid": commit, "isCrossRepository": False,
+                "url": f"{automation.GITHUB}/pull/{pr}",
+            })
+        return queue
+
+    def attestation(self, job, pr):
+        return {
+            "issue": job["issue"], "ticket": job["ticket"], "base": job["base"],
+            "phase": "IN_REVIEW", "pull_request_number": pr["number"],
+            "publication_commit": pr["headRefOid"], "branch": pr["headRefName"],
+        }
+
+    def test_new_attestation_replaces_parked_watch_before_checking_green(self):
+        queue = self.make_queue("b" * 40)
+        pr = queue.open[0]
+        state = {"active": None, "parked": {"23": {
+            "updated": "unchanged",
+            "watch_pr": {"number": 113, "head": "c" * 40},
+            "active": {
+                "job": {"issue": 23, "ticket": "EVENT-02", "base": "frontend"},
+                "ci_repair": {"head": "c" * 40},
+            },
+        }}}
+        with (
+            patch.object(automation, "read_attestation", side_effect=lambda job: self.attestation(job, pr)),
+            patch.object(automation, "ready_parked_pr", return_value=True) as ready,
+            patch.object(automation, "commit_ancestor", return_value=True),
+        ):
+            automation.wake_parked(state, queue)
+        ready.assert_called_once_with({"number": 113, "head": "b" * 40})
+        self.assertNotIn("23", state["parked"])
+        self.assertNotIn("ci_repair", state["resume"]["23"])
+
+    def test_green_unattested_pr_does_not_replace_watch(self):
+        queue = self.make_queue("b" * 40)
+        pr = {**queue.open[0], "headRefOid": "c" * 40}
+        entry = {"updated": "unchanged", "watch_pr": {"number": 113, "head": "c" * 40}}
+        state = {"active": None, "parked": {"23": entry}}
+        with (
+            patch.object(automation, "read_attestation", side_effect=lambda job: self.attestation(job, pr)),
+            patch.object(automation, "ready_parked_pr") as ready,
+        ):
+            automation.wake_parked(state, queue)
+        ready.assert_not_called()
+        self.assertIn("23", state["parked"])
+
+    def test_ready_merge_preempts_suspended_ticket_and_rechecks_sibling_base(self):
+        queue = self.make_queue("b" * 40, second_head="c" * 40)
+        by_number = {pr["number"]: pr for pr in queue.open}
+        active = {"job": {"issue": 36, "ticket": "SEO-01", "base": "frontend", "head": "a" * 40},
+                  "attempts": 1, "worktree_claimed": True}
+        state = {"active": active, "parked": {}}
+        progress = unittest.mock.Mock()
+        with (
+            patch.object(automation, "read_attestation", side_effect=lambda job: self.attestation(
+                job, by_number[{23: 113, 35: 114}[job["issue"]]],
+            )),
+            patch.object(automation, "pr_view", side_effect=by_number.__getitem__),
+            patch.object(automation, "gate_automatic_merge") as gate,
+        ):
+            first = automation.choose_reviewed_merge(queue, state, progress)
+            self.assertEqual(first["issue"], 23)
+            queue.items[23]["status"] = "Done"
+            queue.issues[23]["state"] = "CLOSED"
+            queue.heads["frontend"] = "d" * 40
+            gate.side_effect = automation.Blocked("The integration base advanced after acceptance")
+            self.assertIsNone(automation.choose_reviewed_merge(queue, state, progress))
+        self.assertIn("base advanced", progress.event.call_args.args[1])
 
 
 if __name__ == "__main__":
