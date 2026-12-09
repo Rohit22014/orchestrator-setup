@@ -770,6 +770,7 @@ def command_status(args: argparse.Namespace) -> None:
         attestation = {
             "phase": local_state.get("phase"),
             "publication_commit": local_state.get("publication_commit"),
+            "base_commit_at_attest": local_state.get("base_commit_at_attest"),
             "initial_publication_commit": local_state.get(
                 "initial_publication_commit"
             ),
@@ -779,6 +780,10 @@ def command_status(args: argparse.Namespace) -> None:
             "pull_request_url": local_state.get("pull_request_url"),
             "comment_url": local_state.get("comment_url"),
         }
+        if pending := local_state.get("pending_base_advance"):
+            attestation["pending_base_advance"] = {
+                key: pending.get(key) for key in ("previous", "target", "candidate", "evidence")
+            }
         publication_commit = local_state.get("publication_commit")
         evidence = local_state.get("evidence")
         if publication_commit and evidence:
@@ -2121,12 +2126,13 @@ def begin_base_advance(args: argparse.Namespace, target: str) -> dict[str, Any]:
             fail("The target is no longer the current integration branch head")
         operation = state.get("pending_base_advance")
         if operation:
-            if operation["target"] == target:
+            remote = remote_branch_sha(state["branch"])
+            if operation["target"] == target or (operation.get("candidate") and remote == operation["candidate"]):
                 return operation
             if (
                 previous != operation["previous"]
                 or output(["git", "rev-parse", "HEAD"]) != previous
-                or remote_branch_sha(state["branch"]) != previous
+                or remote != previous
                 or not is_ancestor(operation["target"], target)
             ):
                 fail("The integration branch advanced again after the retained ticket moved")
@@ -2184,8 +2190,6 @@ def publish_base_advance(args: argparse.Namespace, candidate: str) -> None:
             fail("Base advancement evidence does not certify both exact parents")
         if commit_blob_oid(previous, state["evidence"]) != commit_blob_oid(candidate, state["evidence"]):
             fail("The original acceptance evidence must be preserved")
-        if fetch_base(args.base) != target:
-            fail("The integration branch moved during base advancement")
         branch = state["branch"]
         local = output(["git", "rev-parse", "HEAD"])
         remote = remote_branch_sha(branch)
@@ -2198,13 +2202,17 @@ def publish_base_advance(args: argparse.Namespace, candidate: str) -> None:
             fail("The acceptance record moved during base advancement")
         operation["candidate"] = candidate
         save_state(args.ticket, state)
+        if remote != candidate:
+            if fetch_base(args.base) != target:
+                fail("The integration branch moved before publishing the candidate")
+            push_branch(branch, candidate)
+        pr = exact_pull_request(state, candidate)
+        require_clean_worktree()
         if local != candidate:
+            if output(["git", "rev-parse", "HEAD"]) != previous:
+                fail("The retained ticket branch moved while publishing the candidate")
             run(["git", "merge", "--ff-only", candidate])
             require_clean_worktree()
-        if fetch_base(args.base) != target:
-            fail("The integration branch moved before publishing the candidate")
-        push_branch(branch, candidate)
-        pr = exact_pull_request(state, candidate)
         if state["publication_commit"] != candidate:
             if not state.get("amendments"):
                 state["initial_publication_commit"] = previous

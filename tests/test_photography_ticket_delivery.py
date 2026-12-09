@@ -422,6 +422,7 @@ class BaseAdvanceTests(unittest.TestCase):
             }
             args = argparse.Namespace(ticket="SEO-01", issue=36, base="frontend")
             remote = {"head": previous}
+            lane = {"head": target}
             pushes = []
 
             def interrupted_then_recovered(branch, head):
@@ -439,7 +440,7 @@ class BaseAdvanceTests(unittest.TestCase):
                 ):
                     stack.enter_context(patch.object(delivery, name))
                 stack.enter_context(patch.object(delivery, "load_state", return_value=state))
-                stack.enter_context(patch.object(delivery, "fetch_base", return_value=target))
+                stack.enter_context(patch.object(delivery, "fetch_base", side_effect=lambda _: lane["head"]))
                 stack.enter_context(patch.object(delivery, "remote_branch_sha", side_effect=lambda _: remote["head"]))
                 stack.enter_context(patch.object(delivery, "push_branch", side_effect=interrupted_then_recovered))
                 stack.enter_context(patch.object(delivery, "create_or_update_evidence_comment", return_value={
@@ -461,6 +462,9 @@ class BaseAdvanceTests(unittest.TestCase):
                     delivery.publish_base_advance(args, candidate)
                 self.assertEqual(state["pending_base_advance"]["candidate"], candidate)
                 self.assertEqual(state["publication_commit"], previous)
+                self.assertEqual(git(root, "rev-parse", "HEAD"), previous)
+                lane["head"] = "d" * 40
+                self.assertEqual(delivery.begin_base_advance(args, lane["head"])["target"], target)
                 delivery.publish_base_advance(args, candidate)
                 self.assertNotIn("pending_base_advance", state)
                 self.assertEqual(state["phase"], "PUBLISHED_AWAITING_FINAL_GATE")
@@ -469,7 +473,7 @@ class BaseAdvanceTests(unittest.TestCase):
                 self.assertEqual(state["initial_publication_commit"], previous)
                 self.assertEqual(state["amendments"][0]["base_advance_evidence"], receipt)
                 self.assertIn(candidate, "\n".join(delivery.publication_history_lines(state)))
-            self.assertEqual(pushes, [candidate, candidate])
+            self.assertEqual(pushes, [candidate])
             self.assertEqual(git(root, "rev-parse", "HEAD"), candidate)
             self.assertEqual(git(root, "show", "-s", "--format=%P", candidate).split(), [previous, target])
             self.assertEqual(git(root, "show", f"{candidate}:{evidence}"), "original acceptance")

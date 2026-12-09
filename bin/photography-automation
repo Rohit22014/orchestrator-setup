@@ -1493,6 +1493,7 @@ def recover_stale_ticket(job, attestation, target, active, save, progress):
     if not pr["isDraft"]:
         gh("pr", "ready", str(number), "--repo", APP, "--undo")
     operation = delivery.begin_base_advance(args, target)
+    target = operation["target"]
     spec = operation["review"]
     if not spec:
         token = f"{job['ticket'].lower()}-{operation['previous'][:12]}-{target[:12]}"
