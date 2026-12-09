@@ -977,5 +977,26 @@ class ScheduledDevAuditTests(unittest.TestCase):
         self.assertNotIn("parked", checkpoint)
 
 
+
+class OwnerPriorityTests(unittest.TestCase):
+    def test_priority_request_is_consumed_only_when_the_normal_queue_allows_it(self):
+        queue = SimpleNamespace(issues={36: {"state": "OPEN"}, 110: {"state": "OPEN"}}, plan=unittest.mock.Mock())
+        queue.plan.side_effect = [
+            {"next": None, "in_review": []},
+            {"next": {"issue": 36, "ticket": "SEO-01"}, "in_review": []},
+        ]
+        state = {"active": {"job": {"issue": 110}}, "parked": {}}
+        progress = unittest.mock.Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(automation, "local_state", return_value=Path(directory)):
+                automation.record_priority(36)
+                self.assertIsNone(automation.requested_priority(state, queue, progress))
+                self.assertNotIn("handled_priority", state)
+                self.assertEqual(automation.requested_priority(state, queue, progress)["issue"], 36)
+                self.assertIsNone(automation.requested_priority(state, queue, progress))
+        self.assertEqual([call.kwargs["excluded"] for call in queue.plan.call_args_list], [{110}, {110}])
+        self.assertEqual(state["active"]["job"]["issue"], 110)
+
+
 if __name__ == "__main__":
     unittest.main()

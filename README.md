@@ -123,7 +123,10 @@ polled for Project visibility and field updates before they enter the queue.
 
 Disable new runs with `systemctl --user disable --now photography-automation.timer`.
 Once a blocked issue's evidence or worktree is repaired, clear a parked issue with
-`bin/photography-automation retry --issue <number>`.
+`bin/photography-automation retry --issue <number>`. To move a specific eligible ticket up,
+`bin/photography-automation prioritize --issue <number>` records a request
+without stopping the timer or current worker. The scheduler takes it at a safe
+boundary once the normal queue and dependency checks allow it.
 
 The evidence reviewer checks the final receipt and follow-up schema after the
 builder reconciles the architecture, privacy, and QA findings. Base advances
