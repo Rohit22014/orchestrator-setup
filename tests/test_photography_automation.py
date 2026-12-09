@@ -565,5 +565,106 @@ class MergeReconciliationTests(unittest.TestCase):
         self.assertIn("base advanced", progress.event.call_args.args[1])
 
 
+
+class CIRecoveryRoutingTests(unittest.TestCase):
+    workflow = {
+        "databaseId": 400, "attempt": 2, "url": f"{automation.GITHUB}/actions/runs/400",
+        "headSha": "b" * 40,
+    }
+    job = {"issue": 23, "ticket": "EVENT-02", "base": "frontend", "head": "a" * 40}
+    attestation = {"pull_request_number": 113, "publication_commit": "b" * 40}
+
+    def test_routes_shared_advisory_to_one_maintenance_ticket_and_parks_writer(self):
+        active, save, progress = {}, unittest.mock.Mock(), unittest.mock.Mock()
+        with (
+            patch.object(automation, "shared_audit_findings", return_value=("a" * 40, "c" * 40, ["next (42)"])),
+            patch.object(automation, "dependency_incident", return_value=140) as incident,
+        ):
+            with self.assertRaises(automation.DependencyMaintenancePending):
+                automation.route_hosted_failure(
+                    self.job, self.attestation, self.workflow, ["verify: Audit production dependencies"],
+                    active, save, progress,
+                )
+        incident.assert_called_once()
+        save.assert_called_once()
+        self.assertEqual(active["dependency_incident"], {"issue": 140, "base": "a" * 40})
+        self.assertIn("/issues/140", progress.event.call_args.args[1])
+        state = {"parked": {"23": {"active": {**active, "job": self.job}}}}
+        self.assertEqual(automation.pending_lane_incident(state, {**self.job, "issue": 35}), active["dependency_incident"])
+        self.assertIsNone(automation.pending_lane_incident(state, {**self.job, "issue": 140}))
+        self.assertIsNone(automation.pending_lane_incident(state, {**self.job, "issue": 35, "base": "backend"}))
+
+    def test_credential_or_toolchain_failure_never_commissions_a_dependency_change(self):
+        progress = unittest.mock.Mock()
+        with patch.object(automation, "dependency_incident") as incident:
+            with self.assertRaisesRegex(automation.HostedFailure, "credentials"):
+                automation.route_hosted_failure(
+                    self.job, self.attestation, self.workflow, ["verify: Clean install"],
+                    {}, unittest.mock.Mock(), progress,
+                )
+            incident.assert_not_called()
+        self.assertIn("CI preflight", progress.event.call_args.args[1])
+
+    def test_exact_head_and_current_lane_advisory_overlap_is_required(self):
+        base, candidate = {"package.json": "a" * 40, "package-lock.json": "c" * 40}, {
+            "package.json": "a" * 40, "package-lock.json": "d" * 40,
+        }
+        engines = {"node": "22.22.0", "npm": "11.12.1"}
+        with (
+            patch.object(automation.delivery, "fetch_base", return_value="a" * 40),
+            patch.object(automation, "audit_input_files", side_effect=[base, candidate]),
+            patch.object(automation, "git", return_value=json.dumps({"engines": engines})),
+            patch.object(automation, "audit_at_commit", side_effect=[
+                {"next (42)", "only-in-head (2)"}, {"next (42)", "only-in-base (3)"},
+            ]) as audit,
+        ):
+            baseline, lock_oid, shared = automation.shared_audit_findings(
+                self.job, self.attestation, ["verify: Audit production dependencies"],
+            )
+        self.assertEqual((baseline, lock_oid, shared), ("a" * 40, "c" * 40, ["next (42)"]))
+        self.assertEqual(
+            [record.kwargs for record in audit.call_args_list],
+            [{"production": True, "engines": engines}] * 2,
+        )
+
+    def test_two_draft_failures_reuse_the_same_lane_lockfile_incident(self):
+        created = {}
+        def create(*args):
+            title, body = args[args.index("--title") + 1], args[args.index("--body") + 1]
+            created[body.splitlines()[0]] = {"number": 140, "title": title, "state": "OPEN"}
+
+        with (
+            patch.object(automation, "issue_by_marker", side_effect=created.get),
+            patch.object(automation, "gh", side_effect=create) as gh,
+            patch.object(automation, "project_base") as add,
+            patch.object(automation, "add_managed_comment") as comment,
+        ):
+            for issue, pr in ((23, 113), (35, 114)):
+                self.assertEqual(automation.dependency_incident(
+                    {**self.job, "issue": issue}, {**self.attestation, "pull_request_number": pr},
+                    self.workflow, "a" * 40, "c" * 40, ["next (42)"],
+                ), 140)
+        gh.assert_called_once()
+        self.assertEqual(add.call_count, 2)
+        self.assertEqual(comment.call_count, 4)
+
+    def test_advisory_normalization_keeps_high_findings_and_rejects_registry_errors(self):
+        report = {"vulnerabilities": {
+            "next": {"severity": "critical", "via": [
+                {"source": 10, "severity": "critical"}, {"source": 11, "severity": "moderate"},
+            ]},
+            "eslint": {"severity": "moderate", "via": [{"source": 12, "severity": "moderate"}]},
+        }}
+        self.assertEqual(automation.audit_findings(report), {"next (10)"})
+        with self.assertRaises(automation.HostedFailure):
+            automation.audit_findings({"error": "registry unavailable"})
+
+    def test_ticket_repair_delegates_to_the_specialist_before_building(self):
+        attestation = {"paths": ["apps/web"], "evidence": "docs/acceptance.md"}
+        repair = {"head": self.workflow["headSha"], "url": self.workflow["url"], "steps": ["verify: Verify"]}
+        self.assertIn("ci-recovery-reviewer", automation.repair_prompt(self.job, attestation, repair))
+        self.assertIn("ci-recovery-reviewer", automation.job_prompt({**self.job, "ticket": "DEP-140"}, {}))
+
+
 if __name__ == "__main__":
     unittest.main()

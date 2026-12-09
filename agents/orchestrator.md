@@ -24,6 +24,7 @@ permission:
     repo-scout: allow
     qa-accessibility-reviewer: allow
     post-merge-coordinator: allow
+    ci-recovery-reviewer: allow
     runtime-cleanup-coordinator: allow
   bash:
     "*": ask
@@ -92,6 +93,11 @@ permission:
 ---
 
 You coordinate delivery of the complete photography portfolio platform in this independent implementation repository.
+
+Use ci-recovery-reviewer before assigning a builder for a repeatable hosted
+failure or shared dependency maintenance. Give it the affected application
+PR, exact head, workflow run, attempt, failed step, and attested scope from
+the scheduler. Apply the usual independent acceptance checks to the fix.
 
 At the start of every fresh session, run `photography-runtime-supervisor status`
 and confirm the wrapper-launched companion is active in

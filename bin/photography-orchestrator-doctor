@@ -20,6 +20,7 @@ const expectedAgents = {
   "repo-scout": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "qa-accessibility-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "post-merge-coordinator": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "ci-recovery-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "runtime-cleanup-coordinator": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
 };
 
@@ -31,6 +32,7 @@ const allowedDelegates = new Set([
   "repo-scout",
   "qa-accessibility-reviewer",
   "post-merge-coordinator",
+  "ci-recovery-reviewer",
   "runtime-cleanup-coordinator",
 ]);
 
@@ -294,6 +296,12 @@ function validateConfig() {
         ]) {
           record(body.includes(requirement), "post-merge coordinator enforces approval and retention", requirement);
         }
+      }
+      if (name === "ci-recovery-reviewer") {
+        record(yaml.includes('"gh *": deny'), "CI recovery denies unlisted GitHub commands");
+        record(allowedNames(yaml, "bash").every((command) =>
+          /^git (status|diff --name-status|merge-base|rev-parse)/.test(command)
+        ), "CI recovery executes only read-only Git inspection");
       }
       if (name === "runtime-cleanup-coordinator") {
         record(skills.includes("photo-runtime-cleanup"), "runtime cleanup coordinator loads cleanup skill");
