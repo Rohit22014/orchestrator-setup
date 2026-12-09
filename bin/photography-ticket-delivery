@@ -2279,8 +2279,8 @@ def merge_accepted_pull_request(
         fail("Pull request identity or accepted head changed")
     if pr.get("state") == "MERGED":
         return
-    expected_status = "DRAFT" if pr.get("isDraft") else "CLEAN"
-    if pr.get("state") != "OPEN" or pr.get("mergeStateStatus") != expected_status:
+    expected_statuses = {"DRAFT", "CLEAN"} if pr.get("isDraft") else {"CLEAN"}
+    if pr.get("state") != "OPEN" or pr.get("mergeStateStatus") not in expected_statuses:
         fail("Pull request is not open and ready for a normal merge")
     exact_evidence_comment(state_data, args.commit)
     if pr.get("isDraft"):

@@ -618,8 +618,8 @@ def merge_pr(pr, number, branch, base, head, expected_base):
     if pr["state"] != "OPEN":
         raise Blocked("The accepted pull request is not open")
     require_green(pr)
-    expected_status = "DRAFT" if pr["isDraft"] else "CLEAN"
-    if pr["mergeStateStatus"] != expected_status:
+    expected_statuses = {"DRAFT", "CLEAN"} if pr["isDraft"] else {"CLEAN"}
+    if pr["mergeStateStatus"] not in expected_statuses:
         raise Blocked("GitHub reports that the pull request cannot merge normally")
     if pr.get("baseRefOid") != expected_base or delivery.fetch_base(base) != expected_base:
         raise Blocked("The integration base advanced after acceptance")
