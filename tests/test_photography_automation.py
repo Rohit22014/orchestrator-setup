@@ -789,6 +789,63 @@ class BaseAdvanceADRScopeTests(unittest.TestCase):
                 self.assertEqual(paths, sorted([self.adr, self.index, self.receipt]))
                 self.assertEqual(automation.integration_overlays(spec, reviewed_paths=paths), [])
 
+
+    def test_retained_merge_can_resume_after_adr_scope_review(self):
+        def command(root, *args):
+            return subprocess.run(
+                ["git", "-C", str(root), *args], check=True,
+                capture_output=True, text=True,
+            ).stdout.strip()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            command(root, "init", "-b", "frontend")
+            command(root, "config", "user.name", "Integration Test")
+            command(root, "config", "user.email", "integration@example.test")
+            (root / self.index).parent.mkdir(parents=True)
+            (root / self.index).write_text("# Decisions\n")
+            command(root, "add", ".")
+            command(root, "commit", "-m", "Record common base")
+            command(root, "switch", "-c", "SEO-01/metadata")
+            (root / "ticket.txt").write_text("SEO implementation\n")
+            command(root, "add", ".")
+            command(root, "commit", "-m", "seo-01: publish implementation")
+            previous = command(root, "rev-parse", "HEAD")
+            command(root, "switch", "frontend")
+            (root / "upstream.txt").write_text("New frontend base\n")
+            command(root, "add", ".")
+            command(root, "commit", "-m", "Record new frontend base")
+            target = command(root, "rev-parse", "HEAD")
+            command(root, "switch", "-c", "BASE-ADVANCE/seo-01", previous)
+            spec = {**self.spec(), "head": previous, "source_head": target, "pr": 117}
+            job = {"ticket": "SEO-01", "issue": 36, "base": "frontend"}
+
+            def review_without_scope(path, prompt, log_file):
+                self.assertIn("BASE_ADVANCE_ADR_REVIEW", prompt)
+                self.write_candidate(path, spec)
+
+            def review_with_scope(path, prompt, log_file):
+                self.assertTrue((path / self.adr).is_file())
+                self.assertTrue((path / self.receipt).is_file())
+                self.write_candidate(path, spec, approved_paths=[self.adr, self.index])
+
+            with (
+                patch.object(automation.delivery, "APP_REPO", root),
+                patch.object(automation, "local_state", return_value=root / ".git"),
+                patch.object(automation, "launch_agent", side_effect=review_without_scope) as model,
+            ):
+                with self.assertRaisesRegex(automation.Blocked, "explicitly approve"):
+                    automation.prepare_integration(job, spec, root, lambda: None)
+                self.assertEqual(command(root, "rev-parse", "HEAD"), previous)
+                self.assertEqual(command(root, "rev-parse", "MERGE_HEAD"), target)
+                self.assertNotIn("accepted_tree", spec)
+                model.side_effect = review_with_scope
+                candidate = automation.prepare_integration(job, spec, root, lambda: None)
+                self.assertEqual(model.call_count, 2)
+            self.assertEqual(command(root, "show", "-s", "--format=%P", candidate).split(), [previous, target])
+            self.assertEqual(command(root, "show", f"{candidate}:{self.adr}"), "# 0051. Search metadata")
+            self.assertEqual(command(root, "status", "--short"), "")
+
     def test_rejects_missing_stale_or_partial_approval_and_unrelated_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
