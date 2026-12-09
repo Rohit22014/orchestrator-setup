@@ -92,7 +92,10 @@ matching finding opens or reuses one maintenance ticket for the affected lane
 lockfile and links the blocked drafts. The scheduler holds merges into that lane
 until the accepted dependency repair lands. Configure
 `PHOTOGRAPHY_AUTOMATION_NPM_CLI` in `automation.env` if verified npm is invoked
-through a separate `npm-cli.js` entry point.
+through a separate `npm-cli.js` entry point. The monitor also compares full-tree
+and production audits when the scheduled full audit fails. High or critical
+findings unique to the full audit get one development-maintenance ticket per
+lane lockfile. This report does not hold application merges.
 
 The scheduler refreshes parked PR watches from the current guarded attestation
 and GitHub head. It prioritizes green PRs with exact `In Review` acceptance at

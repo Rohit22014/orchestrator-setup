@@ -947,5 +947,35 @@ class EvidenceReviewTests(unittest.TestCase):
         report.assert_called_once_with(300)
 
 
+
+class ScheduledDevAuditTests(unittest.TestCase):
+    def test_scheduled_failure_compares_lane_audits_and_opens_one_separate_ticket(self):
+        base, default = "a" * 40, "b" * 40
+        run = {"databaseId": 500, "attempt": 1, "status": "completed", "conclusion": "failure",
+               "event": "schedule", "workflowName": "Scheduled dependency audit", "headSha": default,
+               "url": f"{automation.GITHUB}/actions/runs/500"}
+        queue = SimpleNamespace(heads={"frontend": base})
+        checkpoint, save, progress = {}, unittest.mock.Mock(), unittest.mock.Mock()
+        files = {"package.json": "c" * 40, "package-lock.json": "d" * 40}
+        with (
+            patch.object(automation, "github_json", return_value=[run]) as lookup,
+            patch.object(automation, "failing_steps", return_value=["audit: Audit all dependencies"]),
+            patch.object(automation, "audit_input_files", return_value=files) as inputs,
+            patch.object(automation, "git", return_value='{"engines":{"node":"22.22.0","npm":"11.12.1"}}'),
+            patch.object(automation, "audit_at_commit", side_effect=[{"next (2)", "vitest (3)"}, {"next (2)"}]),
+            patch.object(automation.delivery, "fetch_base", return_value=base),
+            patch.object(automation, "dev_audit_ticket", return_value=140) as create,
+            patch.object(automation.time, "time", side_effect=[1000, 1001, 5000]),
+        ):
+            automation.monitor_scheduled_audit(queue, checkpoint, save, progress)
+            automation.monitor_scheduled_audit(queue, checkpoint, save, progress)
+            automation.monitor_scheduled_audit(queue, checkpoint, save, progress)
+        inputs.assert_called_once_with(base)
+        create.assert_called_once_with(base, files["package-lock.json"], run["url"], {"vitest (3)"})
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(checkpoint["scheduled_audit"]["handled"], [500, 1])
+        self.assertNotIn("parked", checkpoint)
+
+
 if __name__ == "__main__":
     unittest.main()

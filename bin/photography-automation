@@ -1214,7 +1214,7 @@ def job_prompt(job, attestation, hosted_evidence=None):
     maintenance = (
         "Delegate diagnosis and verification planning to ci-recovery-reviewer before assigning the "
         "maintenance builder. Give it the affected lane, original workflow, and listed advisories. "
-        if job["ticket"].startswith("DEP-") and phase == "unpublished" else ""
+        if job["ticket"].startswith(("DEP-", "DEV-")) and phase == "unpublished" else ""
     )
     return (
         f"Automated application delivery for exactly {job['ticket']}, issue #{job['issue']}, "
@@ -2251,7 +2251,94 @@ def activate_job(state, job):
     state["active"] = {**prior, "job": job, "attempts": 0}
 
 
-def run_next(progress):
+def dev_audit_ticket(base, lock_oid, workflow_url, findings):
+    digest = hashlib.sha256(f"{APP}:frontend:dev-audit:{lock_oid}".encode()).hexdigest()
+    marker = f"<!-- photography-automation:dev-audit:{digest} -->"
+    title = f"[DEV-{int(digest[:12], 16)}] Refresh frontend build and development dependencies"
+    issue = issue_by_marker(marker)
+    if issue is None:
+        listed = "\n".join(f"- {finding}" for finding in sorted(findings)[:30])
+        body = (
+            f"{marker}\n\n## Outcome\n\nResolve the scheduled full-tree audit's high or critical "
+            "development and build-tool advisories while preserving the production gate.\n\n"
+            "## Dependencies\n\nNone.\n\n"
+            f"## Evidence\n\nScheduled run: {workflow_url}\n"
+            f"Reproduced from: {GITHUB}/commit/{base}\n"
+            f"Findings in the full audit and absent from the production audit:\n{listed}\n\n"
+            "## Acceptance criteria\n\n"
+            "- [ ] Start from the accepted lockfile and target the affected workspace dependencies.\n"
+            "- [ ] Preserve unrelated pins and record any residual advisories explicitly.\n"
+            "- [ ] Regenerate affected API clients and integrity manifests. Preserve historical snapshot fields.\n"
+            "- [ ] Run a clean install, full verification, production build and both audits.\n"
+            "- [ ] Keep audit policy and thresholds intact. Bring major upgrades and new overrides to the owner.\n"
+        )
+        gh("issue", "create", "--repo", APP, "--title", title, "--body", body)
+        issue = issue_by_marker(marker)
+    if not issue or issue["title"] != title:
+        raise Blocked("The dev audit ticket could not be reconciled")
+    if issue["state"] == "OPEN":
+        project_base(issue["number"], "frontend")
+    return issue["number"]
+
+
+def monitor_scheduled_audit(queue, state, save, progress):
+    watch = state.setdefault("scheduled_audit", {})
+    now = int(time.time())
+    if now < watch.get("poll_after", 0):
+        return
+    watch["poll_after"] = now + 3600
+    save()
+    runs = github_json(
+        "run", "list", "--workflow", "audit.yml", "--event", "schedule", "--limit", "1",
+        fields="databaseId,attempt,status,conclusion,event,workflowName,headSha,url",
+    )
+    if not runs:
+        return
+    run = runs[0]
+    number, attempt = run.get("databaseId"), run.get("attempt")
+    if (
+        type(number) is not int or number < 1 or type(attempt) is not int or attempt < 1
+        or run.get("event") != "schedule" or run.get("workflowName") != "Scheduled dependency audit"
+        or run.get("url") != f"{GITHUB}/actions/runs/{number}" or not SHA.fullmatch(run.get("headSha") or "")
+    ):
+        raise Blocked("The scheduled dependency audit identity could not be verified")
+    identity = [number, attempt]
+    if run.get("status") != "completed" or watch.get("handled") == identity:
+        return
+    if run.get("conclusion") == "failure":
+        steps = failing_steps(run)
+        if not any(step.endswith(": Audit all dependencies") for step in steps):
+            progress.event(
+                f"scheduled-audit-preflight:{number}:{attempt}",
+                f"The scheduled dependency audit needs attention before scanning. {run['url']}",
+            )
+        else:
+            base = queue.heads["frontend"]
+            files = audit_input_files(base)
+            engines = json.loads(git("cat-file", "blob", files["package.json"])).get("engines") or {}
+            full = audit_at_commit(files, production=False, engines=engines)
+            production = audit_at_commit(files, production=True, engines=engines)
+            if delivery.fetch_base("frontend") != base:
+                raise Waiting("Frontend advanced during the scheduled-audit comparison")
+            findings = full - production
+            if findings:
+                issue = dev_audit_ticket(base, files["package-lock.json"], run["url"], findings)
+                progress.event(
+                    f"dev-audit-review:{number}:{attempt}:{issue}",
+                    f"The current frontend scan found {len(findings)} development or build-tool advisory entries. "
+                    f"{GITHUB}/issues/{issue}",
+                )
+            else:
+                progress.event(
+                    f"scheduled-audit-review:{number}:{attempt}",
+                    f"The scheduled audit failed. The current lane snapshot yielded no dev-only high or "
+                    f"critical findings. {run['url']}",
+                )
+    watch["handled"] = identity
+    save()
+
+
+def run_next(progress, *, monitor_audit=False):
     progress.send()
     try:
         complete_approved_integration(progress)
@@ -2265,6 +2352,11 @@ def run_next(progress):
     def save():
         atomic_json(state_path, state)
 
+    if monitor_audit:
+        try:
+            monitor_scheduled_audit(queue, state, save, progress)
+        except (Blocked, delivery.DeliveryError, OSError, ValueError) as error:
+            print(f"Scheduled audit triage will retry: {error}", file=sys.stderr)
     reconcile_revisits(queue, state, save, progress)
     wake_parked(state, queue)
     active = state["active"]
@@ -2468,7 +2560,7 @@ def main():
                     if args.command == "advance-base":
                         advance_one_ticket(args.issue, progress)
                     else:
-                        run_next(progress)
+                        run_next(progress, monitor_audit=True)
     except (Blocked, delivery.DeliveryError, OSError, ValueError) as exc:
         print(f"photography-automation: {exc}", file=sys.stderr)
         return 1
