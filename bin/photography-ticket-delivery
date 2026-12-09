@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -55,6 +56,10 @@ FORBIDDEN_GIT_ENVIRONMENT = {
 
 class DeliveryError(RuntimeError):
     pass
+
+
+class ProjectRateLimited(DeliveryError):
+    """Project reads exhausted bounded retries during a temporary rate limit."""
 
 
 def fail(message: str) -> None:
@@ -248,8 +253,21 @@ def ensure_project_scope() -> None:
         )
 
 
+def project_read(args: list[str]) -> Any:
+    """Retry rate-limited Project reads without replaying GitHub mutations."""
+    for delay in (1, 2, 4, 8, None):
+        try:
+            return json_output(args)
+        except DeliveryError as error:
+            if not re.search(r"\brate.?limit(?:ed|ing)?\b|\bHTTP\s*429\b|\btoo many requests\b", str(error), re.I):
+                raise
+            if delay is None:
+                raise ProjectRateLimited("GitHub Project reads are rate limited") from error
+            time.sleep(delay)
+
+
 def project_metadata() -> dict[str, Any]:
-    project = json_output(
+    project = project_read(
         [
             "gh",
             "project",
@@ -261,7 +279,7 @@ def project_metadata() -> dict[str, Any]:
             "json",
         ]
     )
-    fields_data = json_output(
+    fields_data = project_read(
         [
             "gh",
             "project",
@@ -328,7 +346,7 @@ def issue_data(issue_number: int, *, require_open: bool = True) -> dict[str, Any
 
 
 def all_project_items() -> list[dict[str, Any]]:
-    data = json_output(
+    data = project_read(
         [
             "gh",
             "project",
@@ -1447,7 +1465,7 @@ def publication_history_lines(state_data: dict[str, Any]) -> list[str]:
     ]
     history.extend(
         (
-            f"Amendment {index}",
+            f"Base advance {index}" if entry.get("base_advance_evidence") else f"Amendment {index}",
             entry["publication_commit"],
             entry.get("amended_at"),
         )
@@ -1459,9 +1477,13 @@ def publication_history_lines(state_data: dict[str, Any]) -> list[str]:
             f"- {label}{suffix}: {immutable_commit_url(commit)} "
             f"(evidence: {immutable_evidence_url(commit, evidence)})"
         )
-        repair_evidence = amendments[index - 1].get("ci_repair_evidence") if index else None
-        if repair_evidence:
-            lines.append(f"  - CI repair: {immutable_evidence_url(commit, repair_evidence)}")
+        if index:
+            entry = amendments[index - 1]
+            if path := entry.get("ci_repair_evidence"):
+                lines.append(f"  - CI repair: {immutable_evidence_url(commit, path)}")
+            if path := entry.get("base_advance_evidence"):
+                lines.append(f"  - Base advance verification: {immutable_evidence_url(commit, path)}")
+                lines.append(f"  - New integration base: {immutable_commit_url(entry['base_commit'])}")
     return lines
 
 
@@ -1562,6 +1584,8 @@ def command_publish(args: argparse.Namespace) -> None:
         reject_pre_staged_changes()
         reject_active_git_hooks()
         state_data = load_state(args.ticket)
+        if state_data.get("pending_base_advance"):
+            fail("A guarded base advance is pending")
         if state_data.get("pending_ci_repair"):
             fail("A guarded CI repair publication is pending")
         if state_data.get("pending_amendment"):
@@ -1848,6 +1872,8 @@ def command_amend(args: argparse.Namespace, *, automated_ci_repair: bool = False
         amendments = validate_amendment_chain(state_data)
         pending = state_data.get("pending_amendment")
         repair = state_data.get("pending_ci_repair")
+        if state_data.get("pending_base_advance"):
+            fail("A guarded base advance is pending")
         if repair and not automated_ci_repair:
             fail("The scheduler is publishing a reviewed CI repair")
         if automated_ci_repair and (not repair or repair.get("commit") != args.commit):
@@ -1997,6 +2023,8 @@ def publish_ci_repair(args: argparse.Namespace, previous: str, run_url: str) -> 
         verify_state_identity(state_data, args, {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW"})
         amended = state_data.get("pending_amendment")
         repair = state_data.get("pending_ci_repair")
+        if state_data.get("pending_base_advance"):
+            fail("A guarded base advance is pending")
         if amended and not repair:
             fail("Recover the existing non-automation amendment before starting a CI repair")
         previous_attested = (amended or {}).get("previous_publication_commit", state_data["publication_commit"])
@@ -2062,6 +2090,146 @@ def publish_ci_repair(args: argparse.Namespace, previous: str, run_url: str) -> 
     command_amend(args, automated_ci_repair=True)
 
 
+def base_advance_state(args: argparse.Namespace) -> dict[str, Any]:
+    if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION"):
+        fail("Only the scheduler can advance a published ticket base")
+    ensure_app_repo()
+    ensure_origin()
+    ensure_private_repositories()
+    ensure_project_scope()
+    reject_in_progress_git_operation()
+    reject_active_git_hooks()
+    require_clean_worktree()
+    state = load_state(args.ticket)
+    verify_state_identity(state, args, {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW"})
+    validate_amendment_chain(state)
+    if state.get("pending_ci_repair") or state.get("pending_amendment"):
+        fail("Finish the pending CI repair or amendment before advancing the base")
+    validate_ticket(args.issue, args.ticket, args.base, allowed_statuses={"Todo", "In Progress", "In Review"})
+    if validate_branch(args.ticket) != state["branch"]:
+        fail("Use the retained ticket branch to advance its base")
+    return state
+
+
+def begin_base_advance(args: argparse.Namespace, target: str) -> dict[str, Any]:
+    """Record the exact inputs before the scheduler prepares a reviewed merge."""
+    with delivery_lock():
+        state = base_advance_state(args)
+        previous = state["publication_commit"]
+        previous_base = state["base_commit_at_attest"]
+        if not re.fullmatch(r"[0-9a-f]{40}", target) or fetch_base(args.base) != target:
+            fail("The target is no longer the current integration branch head")
+        operation = state.get("pending_base_advance")
+        if operation:
+            if operation["target"] == target:
+                return operation
+            if (
+                previous != operation["previous"]
+                or output(["git", "rev-parse", "HEAD"]) != previous
+                or remote_branch_sha(state["branch"]) != previous
+                or not is_ancestor(operation["target"], target)
+            ):
+                fail("The integration branch advanced again after the retained ticket moved")
+            state.setdefault("superseded_base_advances", []).append(operation)
+        if not is_ancestor(previous_base, target) or target == previous_base or is_ancestor(target, previous):
+            fail("Base advancement requires new, forward-only integration history missing from the ticket")
+        if output(["git", "rev-parse", "HEAD"]) != previous or remote_branch_sha(state["branch"]) != previous:
+            fail("The retained and remote ticket heads must match the published attestation")
+        exact_pull_request(state, previous)
+        exact_evidence_comment(state, previous)
+        receipt = f"docs/acceptance/{args.ticket}-BASE-{previous[:12]}-{target[:12]}.md"
+        operation = {
+            "previous": previous, "previous_base": previous_base,
+            "target": target, "evidence": receipt, "review": {},
+        }
+        state["pending_base_advance"] = operation
+        save_state(args.ticket, state)
+        return operation
+
+
+def save_base_advance_review(args: argparse.Namespace, operation: dict[str, Any], review: dict[str, Any]) -> None:
+    with delivery_lock():
+        state = load_state(args.ticket)
+        current = state.get("pending_base_advance")
+        if not current or any(current.get(key) != operation[key] for key in ("previous", "target", "evidence")):
+            fail("The recorded base advance changed while reviewing the candidate")
+        current["review"] = review
+        save_state(args.ticket, state)
+
+
+def publish_base_advance(args: argparse.Namespace, candidate: str) -> None:
+    """Advance the existing PR by a reviewed normal merge and start fresh acceptance."""
+    if not re.fullmatch(r"[0-9a-f]{40}", candidate):
+        fail("Base advancement requires the full reviewed candidate SHA")
+    with delivery_lock():
+        state = base_advance_state(args)
+        operation = state.get("pending_base_advance")
+        if not operation:
+            fail("No reviewed base advancement is pending")
+        previous, target = operation["previous"], operation["target"]
+        if (
+            output(["git", "show", "-s", "--format=%P", candidate]).split() != [previous, target]
+            or output(["git", "show", "-s", "--format=%T", candidate]) != operation["review"].get("accepted_tree")
+            or operation.get("candidate", candidate) != candidate
+        ):
+            fail("The candidate must be the exact reviewed merge of the published head and new base")
+        receipt = operation["evidence"]
+        if (
+            output(["git", "ls-tree", candidate, "--", receipt]).split(" ", 1)[0] != "100644"
+            or output(["git", "ls-tree", previous, "--", receipt])
+        ):
+            fail("A base advancement requires a new regular evidence file")
+        evidence = output(["git", "show", f"{candidate}:{receipt}"])
+        if previous not in evidence or target not in evidence or "AUTOMATION_INTEGRATION_READY" not in evidence.splitlines():
+            fail("Base advancement evidence does not certify both exact parents")
+        if commit_blob_oid(previous, state["evidence"]) != commit_blob_oid(candidate, state["evidence"]):
+            fail("The original acceptance evidence must be preserved")
+        if fetch_base(args.base) != target:
+            fail("The integration branch moved during base advancement")
+        branch = state["branch"]
+        local = output(["git", "rev-parse", "HEAD"])
+        remote = remote_branch_sha(branch)
+        if local not in {previous, candidate} or remote not in {previous, candidate}:
+            fail("The retained or remote ticket branch changed during base advancement")
+        exact_pull_request(state, remote)
+        if state["publication_commit"] == previous:
+            exact_evidence_comment(state, previous)
+        elif state["publication_commit"] != candidate:
+            fail("The acceptance record moved during base advancement")
+        operation["candidate"] = candidate
+        save_state(args.ticket, state)
+        if local != candidate:
+            run(["git", "merge", "--ff-only", candidate])
+            require_clean_worktree()
+        if fetch_base(args.base) != target:
+            fail("The integration branch moved before publishing the candidate")
+        push_branch(branch, candidate)
+        pr = exact_pull_request(state, candidate)
+        if state["publication_commit"] != candidate:
+            if not state.get("amendments"):
+                state["initial_publication_commit"] = previous
+            state.setdefault("amendments", []).append({
+                "previous_publication_commit": previous,
+                "publication_commit": candidate,
+                "previous_base_commit": operation["previous_base"],
+                "base_commit": target,
+                "base_advance_evidence": receipt,
+                "amended_at": utc_now(),
+            })
+            state.update({
+                "publication_commit": candidate, "base_commit_at_attest": target,
+                "phase": "PUBLISHED_AWAITING_FINAL_GATE", "project_status": "In Progress",
+            })
+            state.pop("in_review_at", None)
+            validate_amendment_chain(state)
+            save_state(args.ticket, state)
+        comment = create_or_update_evidence_comment(state, candidate, pr)
+        state.update({"comment_id": comment["id"], "comment_url": comment["html_url"]})
+        exact_evidence_comment(state, candidate)
+        state.pop("pending_base_advance")
+        save_state(args.ticket, state)
+
+
 def command_mark_review(args: argparse.Namespace) -> None:
     with delivery_lock():
         ensure_app_repo()
@@ -2072,8 +2240,8 @@ def command_mark_review(args: argparse.Namespace) -> None:
         if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
             fail("--commit must be a full 40-character Git SHA")
         state_data = load_state(args.ticket)
-        if state_data.get("pending_amendment") or state_data.get("pending_ci_repair"):
-            fail("A post-publication amendment is pending evidence-comment recovery")
+        if any(state_data.get(key) for key in ("pending_amendment", "pending_ci_repair", "pending_base_advance")):
+            fail("Publication recovery is pending before acceptance or merge")
         validate_amendment_chain(state_data)
         verify_state_identity(
             state_data,
@@ -2311,8 +2479,8 @@ def command_complete(args: argparse.Namespace, *, authorize_automatic=None) -> N
         reject_in_progress_git_operation()
         require_clean_worktree()
         state_data = load_state(args.ticket)
-        if state_data.get("pending_amendment") or state_data.get("pending_ci_repair"):
-            fail("A post-publication amendment is pending evidence-comment recovery")
+        if any(state_data.get(key) for key in ("pending_amendment", "pending_ci_repair", "pending_base_advance")):
+            fail("Publication recovery is pending before acceptance or merge")
         validate_amendment_chain(state_data)
         verify_state_identity(state_data, args, {"IN_REVIEW", "COMPLETE"})
         commit = state_data.get("publication_commit")

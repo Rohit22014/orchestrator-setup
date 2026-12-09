@@ -97,8 +97,20 @@ through a separate `npm-cli.js` entry point.
 The scheduler refreshes parked PR watches from the current guarded attestation
 and GitHub head. It prioritizes green PRs with exact `In Review` acceptance at
 the start of a tick, checks the live lane tip immediately before the merge, and
-posts the remaining merge gate to Discord. A stale base requires a new
-accepted head.
+posts the remaining merge gate to Discord. If a published ticket lacks the current lane tip, the scheduler reviews a
+normal two-parent merge in an isolated worktree. It preserves the ticket's
+published history and original evidence, adds a new base-advance receipt, and
+fast-forwards the existing draft to the reviewed candidate. Hosted CI and
+exact-head acceptance run again before completion. Local changes in a retained
+ticket worktree need separate recovery before the runner can advance it.
+
+To request the same recovery for a specific ticket on the runner, use
+`bin/photography-automation advance-base --issue <number>` with the runner's
+Discord credentials. The command publishes the reviewed candidate to the
+existing draft and leaves the fresh checks to the delivery workflow.
+
+Project reads retry rate limits with bounded backoff. Newly added issues are
+polled for Project visibility and field updates before they enter the queue.
 
 Disable new runs with `systemctl --user disable --now photography-automation.timer`.
 Once a blocked issue's evidence or worktree is repaired, clear a parked issue with

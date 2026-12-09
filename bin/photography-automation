@@ -766,11 +766,15 @@ def integration_prompt(job, spec):
 
 def allowed_integration_paths(spec):
     common = git("merge-base", spec["head"], spec["source_head"])
-    return {
+    paths = {
         name for head in (spec["head"], spec["source_head"])
         for name in git("diff", "--name-only", "-z", common, head).split("\0")
         if name
     }
+    manifest = "docs/acceptance/SEC-03-SNAPSHOT-MANIFEST.json"
+    if spec.get("base_advance") and git("ls-tree", spec["head"], "--", manifest):
+        paths.add(manifest)
+    return paths
 
 
 def integration_overlays(spec):
@@ -813,7 +817,12 @@ def prepare_integration(job, spec, path, save):
                 raise Blocked("The reviewed integration no longer has its source parent")
             if git("write-tree") != spec["accepted_tree"]:
                 raise Blocked("The staged integration differs from the accepted tree")
-            git("commit", "-m", f"integration-{job['issue']}: synchronize {spec['source']} into {spec['base']}")
+            message = (
+                f"{job['ticket'].lower()}: advance the {job['base']} integration base"
+                if spec.get("base_advance")
+                else f"integration-{job['issue']}: synchronize {spec['source']} into {spec['base']}"
+            )
+            git("commit", "-m", message)
             local_head = git("rev-parse", "HEAD")
         verify_integration_commit(spec, local_head)
         delivery.require_clean_worktree()
@@ -853,10 +862,11 @@ def prepare_integration(job, spec, path, save):
         save()
     if hashlib.sha256(staged.encode()).hexdigest() != spec["pre_review_index"]:
         raise Blocked("The pending integration index changed outside the scheduler")
-    launch_agent(
-        path, integration_prompt(job, spec),
-        local_state() / f"integration-{job['issue']}.log",
-    )
+    if spec.get("base_advance"):
+        prompt, log = base_advance_prompt(job, spec), "base-advance"
+    else:
+        prompt, log = integration_prompt(job, spec), "integration"
+    launch_agent(path, prompt, local_state() / f"{log}-{job['issue']}.log")
     if git("ls-files", "--stage", "-z") != staged:
         raise Blocked("The integration agent unexpectedly modified the index")
     evidence_path = path / spec["evidence"]
@@ -986,6 +996,7 @@ def prepare_worktree(job, resuming, expected_path=None):
     existing = [branch for branch in registered if branch.startswith(ticket + "/")]
     if len(existing) > 1:
         raise Blocked("More than one retained worktree matches this ticket")
+    state = {}
     if delivery.state_path(ticket).is_file():
         state = delivery.load_state(ticket)
         if state.get("issue") != job["issue"] or state.get("base") != job["base"]:
@@ -1021,6 +1032,13 @@ def prepare_worktree(job, resuming, expected_path=None):
         if not resuming and dirty:
             raise Blocked("The retained ticket worktree has pre-existing changes")
         if not commit_ancestor(base, local):
+            pending = state.get("pending_base_advance") or {}
+            published = {state.get("publication_commit"), pending.get("previous"), pending.get("candidate")}
+            if (
+                state.get("phase") in {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW", "COMPLETE"}
+                and not dirty and remote and remote in published and local in published
+            ):
+                return path  # A separate reviewed recovery owns this published branch.
             if dirty or remote or not commit_ancestor(local, base):
                 raise Blocked("Retained worktree cannot be advanced without changing existing work")
             git("merge", "--ff-only", base)
@@ -1057,6 +1075,12 @@ def launch_agent(path, prompt, log_file):
 
 def job_prompt(job, attestation):
     phase = attestation.get("phase", "unpublished")
+    previous = attestation.get("amendments") or []
+    base_receipt = previous[-1].get("base_advance_evidence") if previous else None
+    recovery = (
+        f"Map the renewed acceptance to the reviewed base-advance receipt {base_receipt}. "
+        if base_receipt else ""
+    )
     maintenance = (
         "Delegate diagnosis and verification planning to ci-recovery-reviewer before assigning the "
         "maintenance builder. Give it the affected lane, original workflow, and listed advisories. "
@@ -1084,7 +1108,7 @@ def job_prompt(job, attestation):
         "revisit (integer original issue number only when an older accepted criterion demonstrably regressed). "
         "Independent reviewers validate the follow-up evidence. Omit the file if no follow-up is needed. "
         "Never execute exploitation, intrusion or offensive security work. Defensive fixes and tests "
-        f"for expected authorization and privacy behavior are in scope. {maintenance}"
+        f"for expected authorization and privacy behavior are in scope. {maintenance}{recovery}"
     )
 
 
@@ -1418,6 +1442,89 @@ def repair_failed_ticket(job, attestation, active, save, path, progress, failure
     raise Waiting("The CI repair has been published and needs new checks and acceptance")
 
 
+def base_advance_prompt(job, spec):
+    return (
+        f"Review a base advance for {job['ticket']} (issue #{job['issue']}, PR #{spec['pr']}). "
+        f"The first parent is the last published head {spec['head']}; "
+        f"the second parent is the current {job['base']} head {spec['source_head']}. "
+        "Delegate diagnosis to ci-recovery-reviewer, then use one writing builder and independent review. "
+        "Preserve the accepted ticket's scope and its original evidence. Resolve only the merge conflicts "
+        "and reconcile affected generated artifacts. If SEC-03 inputs changed, regenerate the manifest's "
+        "file digests with its repository tool, preserve the historical baseHead and generatedAt, and "
+        "run its --check mode. Regenerate affected OpenAPI contracts with the pinned generator. "
+        "Run the issue acceptance mapping, applicable focused tests, the production audit with the pinned "
+        "toolchain, full verification, and the web production build when build inputs changed. "
+        "Do not stage, commit, push, close, merge a PR, or change the Project. Do not execute offensive "
+        "security work. Write " + spec["evidence"] + " with both full parent SHAs, conflict decisions, "
+        "commands and results, and independent review disposition. Put AUTOMATION_INTEGRATION_READY on "
+        "its own line only after the reconciled snapshot passes local acceptance."
+    )
+
+
+def base_advance_needed(job, attestation, target):
+    return bool(
+        attestation.get("pending_base_advance")
+        or (
+            attestation.get("phase") in {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW"}
+            and SHA.fullmatch(attestation.get("publication_commit") or "")
+            and not commit_ancestor(target, attestation["publication_commit"])
+        )
+    )
+
+
+def recover_stale_ticket(job, attestation, target, active, save, progress):
+    number, branch = attestation["pull_request_number"], attestation["branch"]
+    args = ticket_identity(job)
+    issue = delivery.issue_data(job["issue"])
+    if owner_gate(issue):
+        raise Blocked("The existing issue approval requirement applies to this base advance")
+    pending = attestation.get("pending_base_advance") or {}
+    pr = pr_view(number)
+    head = pr.get("headRefOid")
+    if head not in {attestation["publication_commit"], pending.get("previous"), pending.get("candidate")}:
+        raise Blocked("The PR contains a head outside the recorded base advance")
+    require_pr(pr, number, branch, job["base"], head)
+    if pr["state"] != "OPEN":
+        raise Blocked("The published ticket PR is no longer open")
+    delivery.require_clean_worktree()
+    active["attempted_base"] = target
+    save()
+    # Draft status freezes the existing PR while the retained branch is refreshed.
+    if not pr["isDraft"]:
+        gh("pr", "ready", str(number), "--repo", APP, "--undo")
+    operation = delivery.begin_base_advance(args, target)
+    spec = operation["review"]
+    if not spec:
+        token = f"{job['ticket'].lower()}-{operation['previous'][:12]}-{target[:12]}"
+        spec.update({
+            "head": operation["previous"], "source_head": target,
+            "branch": f"BASE-ADVANCE/{token}", "pr": number,
+            "evidence": operation["evidence"], "base_advance": True,
+        })
+        delivery.save_base_advance_review(args, operation, spec)
+    progress.event(
+        f"base-advance-start:{number}:{target}",
+        f"Reviewing {job['ticket']} against the updated {job['base']} base. {GITHUB}/pull/{number}",
+    )
+    scratch = integration_worktree(spec)
+    with in_worktree(scratch):
+        candidate = prepare_integration(
+            job, spec, scratch, lambda: delivery.save_base_advance_review(args, operation, spec),
+        )
+    require_idle(delivery.APP_REPO)
+    if delivery.project_item(job["issue"])["status"] == "In Review":
+        set_status(job["issue"], "In Progress")
+    delivery.publish_base_advance(args, candidate)
+    active["watch_pr"] = {"number": number, "head": candidate}
+    active["attempts"] = 0
+    active.pop("waiting_since", None)
+    save()
+    progress.event(
+        f"base-advance-published:{number}:{candidate}",
+        f"Published {job['ticket']} at the refreshed base. Fresh CI and acceptance are pending. {GITHUB}/pull/{number}",
+    )
+
+
 def run_ticket(job, scheduler, save, progress):
     active = scheduler["active"]
     path = prepare_worktree(
@@ -1447,6 +1554,19 @@ def run_ticket(job, scheduler, save, progress):
             delivery.command_publish(ticket_identity(job))
             attestation = read_attestation(job)
         phase = attestation.get("phase")
+        if phase in {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW"} and not (
+            attestation.get("pending_ci_repair") or attestation.get("pending_amendment")
+        ):
+            target = delivery.fetch_base(job["base"])
+            if base_advance_needed(job, attestation, target):
+                pr = published_ticket_pr(job, attestation, progress) if not attestation.get("pending_base_advance") else None
+                if pr is None or pr["state"] != "MERGED":
+                    if not attestation.get("pending_base_advance") and active.get("ci_repair"):
+                        delivery.require_clean_worktree()
+                        active.pop("ci_repair")
+                        save()
+                    recover_stale_ticket(job, attestation, target, active, save, progress)
+                    raise Waiting("The base advance is published and needs fresh hosted verification")
         if active.get("ci_repair") or attestation.get("pending_ci_repair"):
             repair_failed_ticket(job, attestation, active, save, path, progress)
         if phase not in {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW", "COMPLETE"}:
@@ -1523,24 +1643,37 @@ def parse_followups(raw):
     return entries
 
 
+def wait_for_project_item(number, acceptable):
+    for delay in (0, 1, 2, 4, 8):
+        if delay:
+            time.sleep(delay)
+        item = project_issues().get(number)
+        if item and acceptable(item):
+            return item
+    return None
+
+
 def project_base(number, base):
     metadata = delivery.project_metadata()
     project = str(delivery.PROJECT_NUMBER)
-    field_data = delivery.json_output(
+    field_data = delivery.project_read(
         ["gh", "project", "field-list", project, "--owner", delivery.PROJECT_OWNER, "--format", "json"]
     )
     fields = [field for field in field_data["fields"] if field["name"].lower() == "integration branch"]
     if len(fields) != 1:
         raise Blocked("Expected one integration branch field on the application Project")
     field = fields[0]
-    items = project_issues()
-    if number not in items:
-        gh(
-            "project", "item-add", project, "--owner", delivery.PROJECT_OWNER,
-            "--url", f"{GITHUB}/issues/{number}",
-        )
-        items = project_issues()
-    item = items.get(number)
+    item = project_issues().get(number)
+    if not item:
+        try:
+            gh(
+                "project", "item-add", project, "--owner", delivery.PROJECT_OWNER,
+                "--url", f"{GITHUB}/issues/{number}",
+            )
+        except delivery.DeliveryError as error:
+            if not re.search(r"\balready (?:in (?:the |this )?project|added|been added|exists)", str(error), re.I):
+                raise
+        item = wait_for_project_item(number, lambda _: True)
     if not item:
         raise Blocked("New issue was not added to the application Project")
     existing = item.get("integration branch")
@@ -1560,8 +1693,8 @@ def project_base(number, base):
             "project", "item-edit", "--id", item["id"], "--project-id", metadata["project_id"],
             "--field-id", field["id"], *value,
         )
-    live = project_issues().get(number)
-    if not live or live.get("integration branch") != base:
+    live = wait_for_project_item(number, lambda candidate: candidate.get("integration branch") == base)
+    if not live:
         raise Blocked("Project failed to store the follow-up integration branch")
     if not live.get("status"):
         gh(
@@ -1569,7 +1702,10 @@ def project_base(number, base):
             "--field-id", metadata["status_field_id"],
             "--single-select-option-id", metadata["status_options"]["Todo"],
         )
-    delivery.project_item(number)
+    if not wait_for_project_item(number, lambda candidate: (
+        candidate.get("integration branch") == base and candidate.get("status") in delivery.ALLOWED_STATUSES
+    )):
+        raise Blocked("Project is still applying the follow-up ticket fields")
 
 
 def followup_identity(parent, key):
@@ -1791,7 +1927,7 @@ def integration_input_changed(queue, active):
     )
 
 
-def current_ticket_attestation(queue, number):
+def current_ticket_attestation(queue, number, *, allow_base_advance=False):
     issue, item = queue.issues.get(number), queue.items.get(number)
     if not issue or not item or issue.get("state") != "OPEN":
         return None
@@ -1805,6 +1941,7 @@ def current_ticket_attestation(queue, number):
         state.get("issue") != number or state.get("ticket") != key[1] or state.get("base") != base
         or state.get("phase") not in {"PUBLISHED_AWAITING_FINAL_GATE", "IN_REVIEW"}
         or state.get("pending_amendment") or state.get("pending_ci_repair")
+        or (state.get("pending_base_advance") and not allow_base_advance)
         or type(state.get("pull_request_number")) is not int
         or not SHA.fullmatch(state.get("publication_commit") or "")
     ):
@@ -1877,6 +2014,17 @@ def choose_reviewed_merge(queue, state, progress):
     return None
 
 
+def parked_base_advanced(queue, number, active):
+    if (active.get("job") or {}).get("source"):
+        return False
+    current = current_ticket_attestation(queue, number, allow_base_advance=True)
+    if not current:
+        return False
+    job, attestation = current
+    target = queue.heads[job["base"]]
+    return target != active.get("attempted_base") and base_advance_needed(job, attestation, target)
+
+
 def wake_parked(state, queue):
     for number, entry in list(state["parked"].items()):
         issue = queue.issues.get(int(number))
@@ -1899,12 +2047,14 @@ def wake_parked(state, queue):
             continue
         try:
             watch = refresh_parked_watch(queue, int(number), entry)
+            advanced = parked_base_advanced(queue, int(number), active)
         except (Blocked, delivery.DeliveryError) as error:
             print(f"Parked issue #{number}: {error}", file=sys.stderr)
-            watch = None
+            watch, advanced = None, False
         if issue and (
             issue.get("updatedAt") != entry["updated"]
             or (watch and ready_parked_pr(watch))
+            or advanced
             or integration_input_changed(queue, entry.get("active") or {})
         ):
             queue_again(state, number)
@@ -2009,6 +2159,10 @@ def run_next(progress):
             )
         save()
         return
+    except delivery.ProjectRateLimited as exc:
+        print(f"Issue #{job['issue']}: {exc}. The active ticket will retry on the next tick.", file=sys.stderr)
+        save()
+        return
     except (Blocked, delivery.DeliveryError) as exc:
         state["active"].pop("waiting_since", None)
         # Remote transport errors and model failures are retried. After three
@@ -2055,9 +2209,34 @@ def discord_destination(args):
     )
 
 
+def advance_one_ticket(number, progress):
+    queue = Queue()
+    current = current_ticket_attestation(queue, number, allow_base_advance=True)
+    if not current:
+        raise Blocked(f"Issue #{number} has no eligible published ticket attestation")
+    job, attestation = current
+    path = prepare_worktree(job, resuming=False)
+    state_path = local_state() / "scheduler.json"
+    state = read_json(state_path, {"active": None, "parked": {}})
+    recorded = state["active"] or {}
+    active = recorded if (recorded.get("job") or {}).get("issue") == number else {}
+    if not active:
+        active = (state["parked"].get(str(number)) or {}).get("active") or {}
+
+    def save():
+        atomic_json(state_path, state)
+
+    with in_worktree(path):
+        target = delivery.fetch_base(job["base"])
+        if not base_advance_needed(job, attestation, target):
+            print(f"Issue #{number} already contains the current integration base.")
+            return
+        recover_stale_ticket(job, attestation, target, active, save, progress)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["plan", "run", "retry", "alert", "test-discord"])
+    parser.add_argument("command", choices=["plan", "run", "retry", "advance-base", "alert", "test-discord"])
     parser.add_argument("--issue", type=int)
     parser.add_argument("--discord-token-file", type=Path)
     parser.add_argument("--discord-channel-id")
@@ -2065,8 +2244,10 @@ def main():
     args = parser.parse_args()
     if bool(args.discord_token_file) != bool(args.discord_channel_id or args.discord_guild_id):
         parser.error("Provide --discord-token-file with a Discord server or channel ID")
-    if (args.command == "retry") != (args.issue is not None) or (args.issue is not None and args.issue < 1):
-        parser.error("Provide --issue with retry")
+    if (args.command in {"retry", "advance-base"}) != (args.issue is not None) or (
+        args.issue is not None and args.issue < 1
+    ):
+        parser.error("Provide --issue with retry or advance-base")
     os.umask(0o077)
     if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION"):
         parser.error("Run the scheduler outside OpenCode")
@@ -2112,7 +2293,10 @@ def main():
                     print(json.dumps(plan, indent=2))
                 else:
                     progress = Progress(local_state(), discord_destination(args))
-                    run_next(progress)
+                    if args.command == "advance-base":
+                        advance_one_ticket(args.issue, progress)
+                    else:
+                        run_next(progress)
     except (Blocked, delivery.DeliveryError, OSError, ValueError) as exc:
         print(f"photography-automation: {exc}", file=sys.stderr)
         return 1

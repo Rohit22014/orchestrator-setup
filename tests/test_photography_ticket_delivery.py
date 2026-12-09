@@ -387,5 +387,111 @@ class CIRepairTests(unittest.TestCase):
                     delivery.ci_repair_snapshot(state, receipt, workflow)
 
 
+
+class BaseAdvanceTests(unittest.TestCase):
+    def make_repository(self, root):
+        git(root, "init", "-b", "frontend")
+        git(root, "config", "user.name", "Integration Test")
+        git(root, "config", "user.email", "integration@example.test")
+        (root / "base.txt").write_text("baseline\n")
+        git(root, "add", ".")
+        git(root, "commit", "-m", "record baseline")
+        base = git(root, "rev-parse", "HEAD")
+        git(root, "switch", "-c", "SEO-01/metadata")
+        evidence = "docs/acceptance/SEO-01.md"
+        (root / evidence).parent.mkdir(parents=True)
+        (root / evidence).write_text("original acceptance\n")
+        git(root, "add", ".")
+        git(root, "commit", "-m", "seo-01: publish acceptance")
+        previous = git(root, "rev-parse", "HEAD")
+        git(root, "switch", "frontend")
+        (root / "base.txt").write_text("new baseline\n")
+        git(root, "commit", "-am", "frontend: advance base")
+        target = git(root, "rev-parse", "HEAD")
+        git(root, "switch", "SEO-01/metadata")
+        return base, previous, target, evidence
+
+    def test_published_base_advance_recovers_after_interrupted_push(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, previous, target, evidence = self.make_repository(root)
+            state = {
+                "ticket": "SEO-01", "issue": 36, "base": "frontend", "phase": "IN_REVIEW",
+                "publication_commit": previous, "base_commit_at_attest": base, "evidence": evidence,
+                "branch": "SEO-01/metadata", "pull_request_number": 117,
+            }
+            args = argparse.Namespace(ticket="SEO-01", issue=36, base="frontend")
+            remote = {"head": previous}
+            pushes = []
+
+            def interrupted_then_recovered(branch, head):
+                pushes.append(head)
+                remote["head"] = head
+                if len(pushes) == 1:
+                    raise delivery.DeliveryError("Remote response interrupted")
+
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(delivery, "APP_REPO", root))
+                for name in (
+                    "ensure_app_repo", "ensure_origin", "ensure_private_repositories",
+                    "ensure_project_scope", "exact_pull_request", "exact_evidence_comment",
+                    "validate_ticket", "save_state",
+                ):
+                    stack.enter_context(patch.object(delivery, name))
+                stack.enter_context(patch.object(delivery, "load_state", return_value=state))
+                stack.enter_context(patch.object(delivery, "fetch_base", return_value=target))
+                stack.enter_context(patch.object(delivery, "remote_branch_sha", side_effect=lambda _: remote["head"]))
+                stack.enter_context(patch.object(delivery, "push_branch", side_effect=interrupted_then_recovered))
+                stack.enter_context(patch.object(delivery, "create_or_update_evidence_comment", return_value={
+                    "id": 1, "html_url": "https://github.com/example/comment",
+                }))
+                operation = delivery.begin_base_advance(args, target)
+                self.assertEqual(operation["previous"], previous)
+                git(root, "switch", "-c", "BASE-ADVANCE/seo-01")
+                git(root, "merge", "--no-ff", "--no-commit", target)
+                receipt = operation["evidence"]
+                (root / receipt).write_text(f"{previous}\n{target}\nAUTOMATION_INTEGRATION_READY\n")
+                git(root, "add", "--", receipt)
+                git(root, "commit", "-m", "seo-01: advance the frontend integration base")
+                candidate = git(root, "rev-parse", "HEAD")
+                tree = git(root, "show", "-s", "--format=%T", candidate)
+                git(root, "switch", "SEO-01/metadata")
+                delivery.save_base_advance_review(args, operation, {"accepted_tree": tree})
+                with self.assertRaisesRegex(delivery.DeliveryError, "Remote response interrupted"):
+                    delivery.publish_base_advance(args, candidate)
+                self.assertEqual(state["pending_base_advance"]["candidate"], candidate)
+                self.assertEqual(state["publication_commit"], previous)
+                delivery.publish_base_advance(args, candidate)
+                self.assertNotIn("pending_base_advance", state)
+                self.assertEqual(state["phase"], "PUBLISHED_AWAITING_FINAL_GATE")
+                self.assertEqual(state["publication_commit"], candidate)
+                self.assertEqual(state["base_commit_at_attest"], target)
+                self.assertEqual(state["initial_publication_commit"], previous)
+                self.assertEqual(state["amendments"][0]["base_advance_evidence"], receipt)
+                self.assertIn(candidate, "\n".join(delivery.publication_history_lines(state)))
+            self.assertEqual(pushes, [candidate, candidate])
+            self.assertEqual(git(root, "rev-parse", "HEAD"), candidate)
+            self.assertEqual(git(root, "show", "-s", "--format=%P", candidate).split(), [previous, target])
+            self.assertEqual(git(root, "show", f"{candidate}:{evidence}"), "original acceptance")
+
+    def test_project_read_retries_only_temporary_rate_limits(self):
+        with (
+            patch.object(delivery, "json_output", side_effect=[
+                delivery.DeliveryError("GraphQL: API rate limit exceeded"), {"items": []},
+            ]) as read,
+            patch.object(delivery.time, "sleep") as pause,
+        ):
+            self.assertEqual(delivery.project_read(["gh", "project", "item-list"]), {"items": []})
+            self.assertEqual(read.call_count, 2)
+            pause.assert_called_once_with(1)
+        with (
+            patch.object(delivery, "json_output", side_effect=delivery.DeliveryError("Forbidden")),
+            patch.object(delivery.time, "sleep") as pause,
+        ):
+            with self.assertRaisesRegex(delivery.DeliveryError, "Forbidden"):
+                delivery.project_read(["gh", "project", "item-list"])
+            pause.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

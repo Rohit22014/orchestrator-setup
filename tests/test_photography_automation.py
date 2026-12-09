@@ -694,5 +694,53 @@ class CIRecoveryRoutingTests(unittest.TestCase):
         self.assertIn("ci-recovery-reviewer", automation.job_prompt({**self.job, "ticket": "DEP-140"}, {}))
 
 
+
+class BaseAdvanceSchedulingTests(unittest.TestCase):
+    def test_stale_parked_draft_wakes_once_when_the_lane_advances(self):
+        queue = SimpleNamespace(
+            issues={36: {"number": 36, "title": "[SEO-01] Metadata", "state": "OPEN", "updatedAt": "same"}},
+            items={36: {"status": "In Review", "integration branch": "frontend"}},
+            heads={"frontend": "b" * 40}, open=[], merged=[],
+        )
+        attestation = {
+            "issue": 36, "ticket": "SEO-01", "base": "frontend", "phase": "IN_REVIEW",
+            "publication_commit": "a" * 40, "pull_request_number": 117,
+        }
+        active = {"job": {"issue": 36, "ticket": "SEO-01", "base": "frontend"}}
+        original = {"updated": "same", "active": active}
+        scheduler = {"active": None, "parked": {"36": original}}
+        with (
+            patch.object(automation, "read_attestation", return_value=attestation),
+            patch.object(automation, "commit_ancestor", return_value=False),
+        ):
+            automation.wake_parked(scheduler, queue)
+            self.assertIn("36", scheduler["resume"])
+            self.assertNotIn("36", scheduler["parked"])
+            active["attempted_base"] = queue.heads["frontend"]
+            scheduler["parked"]["36"] = original
+            automation.wake_parked(scheduler, queue)
+            self.assertIn("36", scheduler["parked"])
+
+    def test_duplicate_project_auto_add_waits_for_visibility_and_metadata(self):
+        project = {"project_id": "project", "status_field_id": "status", "status_options": {"Todo": "todo"}}
+        fields = {"fields": [{"name": "Integration branch", "id": "lane", "type": "ProjectV2Field"}]}
+        item = {"id": "item", "status": "Todo"}
+        visible = {**item, "integration branch": "frontend"}
+        with (
+            patch.object(automation.delivery, "project_metadata", return_value=project),
+            patch.object(automation.delivery, "project_read", return_value=fields),
+            patch.object(automation, "project_issues", side_effect=[
+                {}, {}, {36: item}, {36: item}, {36: visible}, {36: visible},
+            ]),
+            patch.object(automation.time, "sleep") as pause,
+            patch.object(automation, "gh", side_effect=[
+                automation.delivery.DeliveryError("Issue already in the project"), "",
+            ]) as gh,
+        ):
+            automation.project_base(36, "frontend")
+        self.assertEqual([call.args[1] for call in gh.call_args_list], ["item-add", "item-edit"])
+        self.assertEqual([call.args[0] for call in pause.call_args_list], [1, 1])
+
+
 if __name__ == "__main__":
     unittest.main()
