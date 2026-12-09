@@ -700,11 +700,13 @@ class BaseAdvanceSchedulingTests(unittest.TestCase):
         queue = SimpleNamespace(
             issues={36: {"number": 36, "title": "[SEO-01] Metadata", "state": "OPEN", "updatedAt": "same"}},
             items={36: {"status": "In Review", "integration branch": "frontend"}},
-            heads={"frontend": "b" * 40}, open=[], merged=[],
+            heads={"frontend": "b" * 40}, merged=[],
+            open=[{"number": 117, "headRefOid": "a" * 40, "baseRefName": "frontend",
+                   "headRefName": "SEO-01/metadata", "isCrossRepository": False}],
         )
         attestation = {
             "issue": 36, "ticket": "SEO-01", "base": "frontend", "phase": "IN_REVIEW",
-            "publication_commit": "a" * 40, "pull_request_number": 117,
+            "publication_commit": "a" * 40, "pull_request_number": 117, "branch": "SEO-01/metadata",
         }
         active = {"job": {"issue": 36, "ticket": "SEO-01", "base": "frontend"}}
         original = {"updated": "same", "active": active}

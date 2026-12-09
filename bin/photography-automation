@@ -1461,7 +1461,7 @@ def base_advance_prompt(job, spec):
     )
 
 
-def base_advance_needed(job, attestation, target):
+def base_advance_needed(attestation, target):
     return bool(
         attestation.get("pending_base_advance")
         or (
@@ -1559,7 +1559,7 @@ def run_ticket(job, scheduler, save, progress):
             attestation.get("pending_ci_repair") or attestation.get("pending_amendment")
         ):
             target = delivery.fetch_base(job["base"])
-            if base_advance_needed(job, attestation, target):
+            if base_advance_needed(attestation, target):
                 pr = published_ticket_pr(job, attestation, progress) if not attestation.get("pending_base_advance") else None
                 if pr is None or pr["state"] != "MERGED":
                     if not attestation.get("pending_base_advance") and active.get("ci_repair"):
@@ -2022,8 +2022,19 @@ def parked_base_advanced(queue, number, active):
     if not current:
         return False
     job, attestation = current
+    pending = attestation.get("pending_base_advance") or {}
+    known_heads = {attestation["publication_commit"], pending.get("previous"), pending.get("candidate")}
+    if not any(
+        pr.get("number") == attestation["pull_request_number"]
+        and pr.get("headRefOid") in known_heads
+        and pr.get("baseRefName") == job["base"]
+        and pr.get("headRefName") == attestation["branch"]
+        and pr.get("isCrossRepository") is False
+        for pr in queue.open
+    ):
+        return False
     target = queue.heads[job["base"]]
-    return target != active.get("attempted_base") and base_advance_needed(job, attestation, target)
+    return target != active.get("attempted_base") and base_advance_needed(attestation, target)
 
 
 def wake_parked(state, queue):
@@ -2229,7 +2240,7 @@ def advance_one_ticket(number, progress):
 
     with in_worktree(path):
         target = delivery.fetch_base(job["base"])
-        if not base_advance_needed(job, attestation, target):
+        if not base_advance_needed(attestation, target):
             print(f"Issue #{number} already contains the current integration base.")
             return
         recover_stale_ticket(job, attestation, target, active, save, progress)
