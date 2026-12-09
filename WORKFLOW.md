@@ -74,6 +74,7 @@ opencode-photography-app agent list
 opencode-photography-app debug agent orchestrator
 opencode-photography-app debug agent post-merge-coordinator
 opencode-photography-app debug agent ci-recovery-reviewer
+opencode-photography-app debug agent delivery-evidence-reviewer
 opencode-photography-app debug agent runtime-cleanup-coordinator
 opencode-photography-app debug agent frontend-builder
 opencode-photography-app debug agent backend-builder
@@ -94,6 +95,7 @@ Confirm the resolved models:
 - `qa-accessibility-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `post-merge-coordinator`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `ci-recovery-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
+- `delivery-evidence-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `runtime-cleanup-coordinator`: `opencode-go/deepseek-v4.1-flash`, `high`
 
 ## Permission expectations
@@ -174,7 +176,7 @@ mutation and verify unrelated resources after cleanup.
 ## Local orchestrator evaluation
 
 `photography-orchestrator-doctor validate` is a hard structural gate. It
-checks the exact ten-agent roster and models, one-level delegation, one-writer
+checks the exact eleven-agent roster and models, one-level delegation, one-writer
 permissions, external-directory denial, skill allowlists, app-only repository
 isolation, approval-gated high-level GitHub CLI mutation, direct-API denial,
 helper presence, skill metadata, and reference integrity.

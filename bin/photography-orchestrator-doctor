@@ -21,6 +21,7 @@ const expectedAgents = {
   "qa-accessibility-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "post-merge-coordinator": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "ci-recovery-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
+  "delivery-evidence-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "runtime-cleanup-coordinator": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
 };
 
@@ -33,6 +34,7 @@ const allowedDelegates = new Set([
   "qa-accessibility-reviewer",
   "post-merge-coordinator",
   "ci-recovery-reviewer",
+  "delivery-evidence-reviewer",
   "runtime-cleanup-coordinator",
 ]);
 
@@ -302,6 +304,11 @@ function validateConfig() {
         record(allowedNames(yaml, "bash").every((command) =>
           /^git (status|diff --name-status|merge-base|rev-parse)/.test(command)
         ), "CI recovery executes only read-only Git inspection");
+      }
+      if (name === "delivery-evidence-reviewer") {
+        record(allowedNames(yaml, "bash").every((command) =>
+          /^git (status|diff --name-status|diff --check|rev-parse|ls-files)/.test(command)
+        ), "Evidence reviewer executes only read-only Git inspection");
       }
       if (name === "runtime-cleanup-coordinator") {
         record(skills.includes("photo-runtime-cleanup"), "runtime cleanup coordinator loads cleanup skill");

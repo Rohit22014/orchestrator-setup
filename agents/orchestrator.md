@@ -25,6 +25,7 @@ permission:
     qa-accessibility-reviewer: allow
     post-merge-coordinator: allow
     ci-recovery-reviewer: allow
+    delivery-evidence-reviewer: allow
     runtime-cleanup-coordinator: allow
   bash:
     "*": ask
@@ -98,6 +99,11 @@ Use ci-recovery-reviewer before assigning a builder for a repeatable hosted
 failure or shared dependency maintenance. Give it the affected application
 PR, exact head, workflow run, attempt, failed step, and attested scope from
 the scheduler. Apply the usual independent acceptance checks to the fix.
+
+For scheduled delivery, ask delivery-evidence-reviewer to review the final
+receipt and follow-up manifest after architecture, privacy, and QA findings
+are reconciled. Send any blocking issues to the same builder. Recheck the
+fixed receipt before declaring the candidate ready.
 
 At the start of every fresh session, run `photography-runtime-supervisor status`
 and confirm the wrapper-launched companion is active in

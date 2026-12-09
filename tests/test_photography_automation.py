@@ -764,6 +764,8 @@ class BaseAdvanceADRScopeTests(unittest.TestCase):
         receipt = root / self.receipt
         receipt.parent.mkdir(parents=True, exist_ok=True)
         proof = f"{spec['head']}\n{spec['source_head']}\nAUTOMATION_INTEGRATION_READY\n"
+        if spec.get("review_attempt"):
+            proof += f"AUTOMATION_REVIEW_ATTEMPT: {spec['review_attempt']}\nDELIVERY_EVIDENCE_REVIEW: PASS\n"
         if approved_paths is not None:
             decision = {
                 "reviewer": "platform-architect", "decision": "APPROVED",
@@ -808,6 +810,9 @@ class BaseAdvanceADRScopeTests(unittest.TestCase):
             command(root, "commit", "-m", "Record common base")
             command(root, "switch", "-c", "SEO-01/metadata")
             (root / "ticket.txt").write_text("SEO implementation\n")
+            original = "docs/acceptance/SEO-01-ACCEPTANCE-EVIDENCE.md"
+            (root / original).parent.mkdir(parents=True)
+            (root / original).write_text("Original acceptance\n")
             command(root, "add", ".")
             command(root, "commit", "-m", "seo-01: publish implementation")
             previous = command(root, "rev-parse", "HEAD")
@@ -817,7 +822,7 @@ class BaseAdvanceADRScopeTests(unittest.TestCase):
             command(root, "commit", "-m", "Record new frontend base")
             target = command(root, "rev-parse", "HEAD")
             command(root, "switch", "-c", "BASE-ADVANCE/seo-01", previous)
-            spec = {**self.spec(), "head": previous, "source_head": target, "pr": 117}
+            spec = {**self.spec(), "head": previous, "source_head": target, "pr": 117, "original_evidence": original}
             job = {"ticket": "SEO-01", "issue": 36, "base": "frontend"}
 
             def review_without_scope(path, prompt, log_file):
@@ -906,6 +911,40 @@ class BaseAdvanceADRScopeTests(unittest.TestCase):
             scheduler["parked"]["36"] = entry
             automation.wake_parked(scheduler, queue)
             self.assertIn("36", scheduler["parked"])
+
+
+
+class EvidenceReviewTests(unittest.TestCase):
+    def test_retained_ready_marker_from_an_old_attempt_does_not_count(self):
+        spec = {"review_attempt": "new-attempt"}
+        manifest = "AUTOMATION_REVIEW_ATTEMPT: old-attempt\nDELIVERY_EVIDENCE_REVIEW: PASS\nAUTOMATION_INTEGRATION_READY\n"
+        with self.assertRaisesRegex(automation.Blocked, "fresh acceptance"):
+            automation.validate_base_advance_artifacts({}, spec, manifest)
+
+    def test_modified_prior_acceptance_is_rejected_before_staging(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "docs" / "old.md"
+            path.parent.mkdir()
+            path.write_text("changed")
+            spec = {"review_attempt": "new-attempt", "head": "a" * 40, "original_evidence": "docs/old.md"}
+            manifest = "AUTOMATION_REVIEW_ATTEMPT: new-attempt\nDELIVERY_EVIDENCE_REVIEW: PASS\nAUTOMATION_INTEGRATION_READY\n"
+            with (
+                patch.object(automation.delivery, "APP_REPO", root),
+                patch.object(automation.delivery, "blob_hash", return_value="b" * 40),
+                patch.object(automation.delivery, "commit_blob_oid", return_value="c" * 40),
+            ):
+                with self.assertRaisesRegex(automation.Blocked, "original acceptance evidence"):
+                    automation.validate_base_advance_artifacts({}, spec, manifest)
+
+    def test_heartbeat_reports_only_an_observed_running_process(self):
+        process = unittest.mock.Mock()
+        process.wait.side_effect = [subprocess.TimeoutExpired("opencode", 300), 0]
+        process.poll.return_value = None
+        report = unittest.mock.Mock()
+        with patch.object(automation.time, "monotonic", side_effect=[1000, 1000, 1300, 1300, 1300]):
+            self.assertEqual(automation.wait_for_agent(process, report), 0)
+        report.assert_called_once_with(300)
 
 
 if __name__ == "__main__":

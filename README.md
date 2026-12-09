@@ -7,7 +7,7 @@ The setup is deliberately separate from the application repository. Install it u
 ## What this repository provides
 
 - A primary orchestrator that owns ticket selection, delegation, acceptance, and publication.
-- Nine narrowly scoped subagents for architecture, implementation, CI recovery, review, post-merge verification, repository orientation, and runtime cleanup.
+- Ten narrowly scoped subagents for architecture, implementation, CI recovery, review, post-merge verification, repository orientation, and runtime cleanup.
 - Ten reusable skills covering ticket intake, ADR decisions, privacy, browser evidence, platform engineering, integration readiness, acceptance, delivery, evaluation, and runtime cleanup.
 - A guarded ticket-delivery helper that owns commits, non-force pushes, draft pull requests, immutable evidence, amendments, review transitions, and explicitly approved completion.
 - A deterministic runtime supervisor that detects narrowly proven lingering verifier processes without granting an LLM broad process-control authority.
@@ -122,6 +122,13 @@ Disable new runs with `systemctl --user disable --now photography-automation.tim
 Once a blocked issue's evidence or worktree is repaired, clear a parked issue with
 `bin/photography-automation retry --issue <number>`.
 
+The evidence reviewer checks the final receipt and follow-up schema after the
+builder reconciles the architecture, privacy, and QA findings. Base advances
+require a fresh review receipt for the current attempt and preserve the original
+evidence before staging. The runner reports long-running reviews to Discord
+every five minutes while the process remains live. The final gate receives
+authenticated PR, branch, issue, and Project evidence from the scheduler.
+
 ### Follow-up evidence
 
 A reviewed ticket can include an optional `docs/acceptance/<TICKET>-FOLLOWUPS.json`
@@ -160,6 +167,7 @@ orchestrator-setup/
 │   ├── platform-architect.md
 │   ├── post-merge-coordinator.md
 │   ├── ci-recovery-reviewer.md
+│   ├── delivery-evidence-reviewer.md
 │   ├── privacy-security-reviewer.md
 │   ├── qa-accessibility-reviewer.md
 │   ├── repo-scout.md
@@ -293,6 +301,7 @@ OpenCode permits one level of delegation. The primary orchestrator can delegate 
 | `privacy-security-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Privacy, authorization, protected media and metadata review | No |
 | `qa-accessibility-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Acceptance, regression and accessibility review | No |
 | `repo-scout` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only repository orientation and evidence discovery | No |
+| `delivery-evidence-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Checks claims and unresolved findings before publication | No repository writes |
 | `ci-recovery-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Diagnoses hosted failures and plans scoped recovery | No repository writes |
 | `post-merge-coordinator` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only completion verification and next-ticket prompt | No |
 | `runtime-cleanup-coordinator` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only inventory and explicitly approved exact cleanup | No repository writes |
