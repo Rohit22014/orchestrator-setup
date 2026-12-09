@@ -62,6 +62,10 @@ class ProjectRateLimited(DeliveryError):
     """Project reads exhausted bounded retries during a temporary rate limit."""
 
 
+class DraftHeadPending(DeliveryError):
+    """The remote branch has advanced while GitHub shows the previous draft head."""
+
+
 def fail(message: str) -> None:
     raise DeliveryError(message)
 
@@ -829,6 +833,63 @@ def default_commit_message(ticket: str, issue_title: str) -> str:
     return f"{ticket.lower()}: {title[:64]}"
 
 
+MAX_FOLLOWUPS = 5
+
+
+def followup_file(ticket):
+    return f"docs/acceptance/{ticket}-FOLLOWUPS.json"
+
+
+def parse_followups(raw):
+    try:
+        entries = json.loads(raw)
+    except (TypeError, ValueError):
+        fail("Follow-up manifest is not valid JSON")
+    if not isinstance(entries, list) or len(entries) > MAX_FOLLOWUPS:
+        fail(f"A delivery may record up to {MAX_FOLLOWUPS} follow-ups")
+    seen = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            fail("Each follow-up must be a JSON object")
+        key = entry.get("key")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{2,60}", key) or key in seen:
+            fail("Each follow-up needs a unique lowercase key")
+        seen.add(key)
+        limits = {"title": 110, "outcome": 600, "evidence": 1200}
+        for field, limit in limits.items():
+            value = entry.get(field)
+            if not isinstance(value, str) or not value.strip() or len(value) > limit:
+                fail(f"Follow-up {key} has invalid {field}")
+        if "\n" in entry["title"] or "\r" in entry["title"]:
+            fail("Follow-up titles must fit on one line")
+        criteria = entry.get("criteria")
+        if (
+            not isinstance(criteria, list) or not 1 <= len(criteria) <= 8
+            or any(not isinstance(item, str) or not item.strip() or "\n" in item
+                   or len(item) > 400 for item in criteria)
+        ):
+            fail(f"Follow-up {key} has invalid acceptance criteria")
+        if entry.get("base") not in ALLOWED_BASES:
+            fail("Follow-up has an unrecognized integration branch")
+        revisit = entry.get("revisit")
+        if revisit is not None and (type(revisit) is not int or revisit < 1):
+            fail("Follow-up revisit must be an existing application issue number")
+    return entries
+
+
+def validate_worktree_followups(ticket: str) -> None:
+    validate_ticket_key(ticket)
+    path = APP_REPO / followup_file(ticket)
+    if not path.exists() and not path.is_symlink():
+        return
+    if not path.is_file() or path.resolve() != path or file_mode(path) != "100644":
+        fail(f"{followup_file(ticket)} must be a regular, non-executable JSON file")
+    try:
+        parse_followups(path.read_text())
+    except (DeliveryError, UnicodeError) as error:
+        fail(f"{followup_file(ticket)}: {error}")
+
+
 def command_attest(args: argparse.Namespace) -> None:
     with delivery_lock():
         ensure_app_repo()
@@ -845,6 +906,7 @@ def command_attest(args: argparse.Namespace) -> None:
         )
         branch = validate_branch(args.ticket)
         evidence = validate_evidence_path(args.evidence)
+        validate_worktree_followups(args.ticket)
         roots = sorted({normalize_repo_path(path) for path in args.path})
         for root in roots:
             reject_protected_path(root)
@@ -1588,6 +1650,7 @@ def command_publish(args: argparse.Namespace) -> None:
         reject_in_progress_git_operation()
         reject_pre_staged_changes()
         reject_active_git_hooks()
+        validate_worktree_followups(args.ticket)
         state_data = load_state(args.ticket)
         if state_data.get("pending_base_advance"):
             fail("A guarded base advance is pending")
@@ -1749,26 +1812,34 @@ def command_publish(args: argparse.Namespace) -> None:
         print("Project status was not changed; rerun acceptance for this exact commit.")
 
 
-def exact_pull_request(state_data: dict[str, Any], commit: str) -> dict[str, Any]:
-    prs = prs_for_branch(state_data["branch"])
-    matches = [
-        pr for pr in prs if pr.get("number") == state_data["pull_request_number"]
-    ]
-    if len(matches) != 1 or len(prs) != 1:
-        fail("The published draft pull request is missing or ambiguous")
-    pr = matches[0]
-    if (
-        pr.get("state") != "OPEN"
-        or not pr.get("isDraft")
-        or pr.get("mergedAt")
-        or pr.get("closedAt")
-        or pr.get("baseRefName") != state_data["base"]
-        or pr.get("headRefName") != state_data["branch"]
-        or pr.get("headRefOid") != commit
-        or pr.get("url") != state_data["pull_request_url"]
-    ):
-        fail("Published pull request no longer matches the attested draft/base/head/commit")
-    return pr
+def exact_pull_request(
+    state_data: dict[str, Any], commit: str, *, previous_commit: str | None = None,
+) -> dict[str, Any]:
+    # Only a verified ref update can explain the known previous head lingering.
+    branch = state_data["branch"]
+    for delay in (1, 2, 4, 8, None):
+        prs = prs_for_branch(branch)
+        matches = [pr for pr in prs if pr.get("number") == state_data["pull_request_number"]]
+        if len(matches) != 1 or len(prs) != 1:
+            fail("The published draft pull request is missing or ambiguous")
+        pr = matches[0]
+        if (
+            pr.get("state") != "OPEN"
+            or not pr.get("isDraft")
+            or pr.get("mergedAt")
+            or pr.get("closedAt")
+            or pr.get("baseRefName") != state_data["base"]
+            or pr.get("headRefName") != branch
+            or pr.get("url") != state_data["pull_request_url"]
+        ):
+            fail("Published pull request no longer matches the attested draft and branches")
+        if pr.get("headRefOid") == commit:
+            return pr
+        if not previous_commit or pr.get("headRefOid") != previous_commit or remote_branch_sha(branch) != commit:
+            fail("Published pull request no longer matches the attested head")
+        if delay is None:
+            raise DraftHeadPending("Remote publication is confirmed; GitHub has not updated the draft head yet")
+        time.sleep(delay)
 
 
 def exact_evidence_comment(state_data: dict[str, Any], commit: str) -> dict[str, Any]:
@@ -1834,7 +1905,7 @@ def validate_live_amendment(
         fail(f"origin/{args.base} is not an ancestor of amendment commit {commit}")
     if remote_branch_sha(state_data["branch"]) != commit:
         fail("Remote ticket branch differs from the requested amendment commit")
-    pr = exact_pull_request(state_data, commit)
+    pr = exact_pull_request(state_data, commit, previous_commit=previous_commit)
     roots = state_data.get("paths")
     if not isinstance(roots, list) or not all(isinstance(path, str) for path in roots):
         fail("Published attestation has no valid original path manifest")
@@ -2195,7 +2266,7 @@ def publish_base_advance(args: argparse.Namespace, candidate: str) -> None:
         remote = remote_branch_sha(branch)
         if local not in {previous, candidate} or remote not in {previous, candidate}:
             fail("The retained or remote ticket branch changed during base advancement")
-        exact_pull_request(state, remote)
+        exact_pull_request(state, remote, previous_commit=previous if remote == candidate else None)
         if state["publication_commit"] == previous:
             exact_evidence_comment(state, previous)
         elif state["publication_commit"] != candidate:
@@ -2206,7 +2277,7 @@ def publish_base_advance(args: argparse.Namespace, candidate: str) -> None:
             if fetch_base(args.base) != target:
                 fail("The integration branch moved before publishing the candidate")
             push_branch(branch, candidate)
-        pr = exact_pull_request(state, candidate)
+        pr = exact_pull_request(state, candidate, previous_commit=previous)
         require_clean_worktree()
         if local != candidate:
             if output(["git", "rev-parse", "HEAD"]) != previous:

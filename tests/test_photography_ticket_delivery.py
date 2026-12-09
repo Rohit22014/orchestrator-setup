@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import importlib.machinery
 import importlib.util
 import subprocess
@@ -494,6 +494,56 @@ class BaseAdvanceTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(delivery.DeliveryError, "Forbidden"):
                 delivery.project_read(["gh", "project", "item-list"])
+            pause.assert_not_called()
+
+
+
+class DeliveryPreflightTests(unittest.TestCase):
+    def test_followup_manifest_rejects_bad_schema_before_attesting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "docs/acceptance/DEMO-01-FOLLOWUPS.json"
+            path.parent.mkdir(parents=True)
+            path.write_text('[{"key":"CI-WIRING"}]')
+            args = argparse.Namespace(ticket="DEMO-01", issue=110, base="backend",
+                                      gate="READY_TO_PUBLISH", evidence="docs/acceptance/evidence.md")
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(delivery, "APP_REPO", root))
+                for name in (
+                    "ensure_app_repo", "ensure_origin", "reject_in_progress_git_operation",
+                    "reject_pre_staged_changes", "worktree_snapshot", "save_state",
+                ):
+                    stack.enter_context(patch.object(delivery, name))
+                stack.enter_context(patch.object(delivery, "validate_ticket", return_value=({}, {})))
+                stack.enter_context(patch.object(delivery, "validate_branch", return_value="DEMO-01/demo"))
+                stack.enter_context(patch.object(delivery, "validate_evidence_path", return_value=args.evidence))
+                stack.enter_context(patch.object(delivery, "delivery_lock", side_effect=nullcontext))
+                with self.assertRaisesRegex(delivery.DeliveryError, "DEMO-01-FOLLOWUPS.json.*lowercase"):
+                    delivery.command_attest(args)
+                delivery.worktree_snapshot.assert_not_called()
+                delivery.save_state.assert_not_called()
+
+    def test_published_draft_retries_known_old_head_after_exact_ref_update(self):
+        previous, candidate = "a" * 40, "b" * 40
+        state = {"branch": "SEO-01/metadata", "base": "frontend",
+                 "pull_request_number": 117, "pull_request_url": "https://github.com/app/pull/117"}
+        original = {"number": 117, "state": "OPEN", "isDraft": True, "baseRefName": "frontend",
+                    "headRefName": state["branch"], "headRefOid": previous, "url": state["pull_request_url"]}
+        advanced = {**original, "headRefOid": candidate}
+        with (
+            patch.object(delivery, "prs_for_branch", side_effect=[[original], [advanced]]),
+            patch.object(delivery, "remote_branch_sha", return_value=candidate),
+            patch.object(delivery.time, "sleep") as pause,
+        ):
+            self.assertEqual(delivery.exact_pull_request(state, candidate, previous_commit=previous), advanced)
+            pause.assert_called_once_with(1)
+        with (
+            patch.object(delivery, "prs_for_branch", return_value=[{**original, "headRefOid": "c" * 40}]),
+            patch.object(delivery, "remote_branch_sha", return_value=candidate),
+            patch.object(delivery.time, "sleep") as pause,
+        ):
+            with self.assertRaisesRegex(delivery.DeliveryError, "attested head"):
+                delivery.exact_pull_request(state, candidate, previous_commit=previous)
             pause.assert_not_called()
 
 
