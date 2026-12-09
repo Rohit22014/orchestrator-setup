@@ -104,6 +104,12 @@ fast-forwards the existing draft to the reviewed candidate. Hosted CI and
 exact-head acceptance run again before completion. Local changes in a retained
 ticket worktree need separate recovery before the runner can advance it.
 
+When the same ticket needs a new ADR outside the lane diff, the base-advance
+reviewer records the architect's exact path approvals in the receipt. The
+exception applies to new numbered ADRs and their matching index entries.
+A parked review prepared before this policy can resume in the same scratch
+worktree. Publication still requires fresh hosted checks and final acceptance.
+
 To request the same recovery for a specific ticket on the runner, use
 `bin/photography-automation advance-base --issue <number>` with the runner's
 Discord credentials. The command publishes the reviewed candidate to the

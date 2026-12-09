@@ -744,5 +744,112 @@ class BaseAdvanceSchedulingTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in pause.call_args_list], [1, 1])
 
 
+
+class BaseAdvanceADRScopeTests(unittest.TestCase):
+    adr = "docs/adr/0051-public-search-metadata-and-removed-content.md"
+    index = "docs/adr/README.md"
+    receipt = "docs/acceptance/SEO-01-BASE-acceptance.md"
+
+    def spec(self):
+        return {"head": "a" * 40, "source_head": "b" * 40, "base_advance": True, "evidence": self.receipt}
+
+    def write_candidate(self, root, spec, *, approved_paths=None, target=None):
+        for name, contents in (
+            (self.adr, "# 0051. Search metadata\n"),
+            (self.index, f"# Decisions\n\n- [{Path(self.adr).name}]({Path(self.adr).name})\n"),
+        ):
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents)
+        receipt = root / self.receipt
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        proof = f"{spec['head']}\n{spec['source_head']}\nAUTOMATION_INTEGRATION_READY\n"
+        if approved_paths is not None:
+            decision = {
+                "reviewer": "platform-architect", "decision": "APPROVED",
+                "published_head": spec["head"], "target_head": target or spec["source_head"],
+                "files": [{"path": name, "reason": "Records the reconciled acceptance criteria."}
+                          for name in approved_paths],
+            }
+            proof += "BASE_ADVANCE_ADR_REVIEW\n~~~json\n" + json.dumps(decision) + "\n~~~\n"
+        receipt.write_text(proof)
+
+    def test_exact_review_allows_new_adr_and_index_after_staging_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = self.spec()
+            self.write_candidate(root, spec, approved_paths=[self.adr, self.index])
+            outputs = [self.index + "\0", self.adr + "\0" + self.receipt + "\0", "", ""]
+            with (
+                patch.object(automation.delivery, "APP_REPO", root),
+                patch.object(automation, "allowed_integration_paths", return_value=set()),
+                patch.object(automation, "git", side_effect=outputs + ["", "", "", ""]),
+            ):
+                paths = automation.integration_overlays(spec)
+                self.assertEqual(paths, sorted([self.adr, self.index, self.receipt]))
+                self.assertEqual(automation.integration_overlays(spec, reviewed_paths=paths), [])
+
+    def test_rejects_missing_stale_or_partial_approval_and_unrelated_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = self.spec()
+            outside = {self.adr, self.index}
+            with patch.object(automation.delivery, "APP_REPO", root):
+                self.write_candidate(root, spec)
+                with self.assertRaisesRegex(automation.Blocked, "explicitly approve"):
+                    automation.validate_base_advance_adr_scope(spec, outside, outside)
+                self.write_candidate(root, spec, approved_paths=outside, target="c" * 40)
+                with self.assertRaisesRegex(automation.Blocked, "exact published head"):
+                    automation.validate_base_advance_adr_scope(spec, outside, outside)
+                self.write_candidate(root, spec, approved_paths=[self.adr])
+                with self.assertRaisesRegex(automation.Blocked, "missing exact ADR paths"):
+                    automation.validate_base_advance_adr_scope(spec, outside, outside)
+                with self.assertRaisesRegex(automation.Blocked, "beyond the accepted lane histories"):
+                    automation.validate_base_advance_adr_scope(spec, outside, {"apps/web/src/app/page.tsx"})
+                with self.assertRaisesRegex(automation.Blocked, "beyond the accepted lane histories"):
+                    automation.validate_base_advance_adr_scope({**spec, "base_advance": False}, outside, outside)
+
+    def test_review_cannot_rewrite_an_unrelated_existing_adr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = self.spec()
+            self.write_candidate(root, spec, approved_paths=[self.adr, self.index])
+            paths = {self.adr, self.index}
+            with (
+                patch.object(automation.delivery, "APP_REPO", root),
+                patch.object(automation, "git", return_value="existing git tree entry"),
+            ):
+                with self.assertRaisesRegex(automation.Blocked, "cannot rewrite an existing ADR"):
+                    automation.validate_base_advance_adr_scope(spec, paths, paths)
+
+    def test_parked_unstaged_legacy_review_is_reconsidered_once(self):
+        target, head = "b" * 40, "a" * 40
+        queue = SimpleNamespace(
+            issues={36: {"number": 36, "title": "[SEO-01] Metadata", "state": "OPEN", "updatedAt": "same"}},
+            items={36: {"status": "In Review", "integration branch": "frontend"}},
+            heads={"frontend": target}, merged=[],
+            open=[{"number": 117, "headRefOid": head, "baseRefName": "frontend",
+                   "headRefName": "SEO-01/metadata", "isCrossRepository": False}],
+        )
+        attestation = {
+            "issue": 36, "ticket": "SEO-01", "base": "frontend", "phase": "IN_REVIEW",
+            "publication_commit": head, "pull_request_number": 117, "branch": "SEO-01/metadata",
+            "pending_base_advance": {
+                "target": target, "previous": head, "review": {"pre_review_index": "recorded"},
+            },
+        }
+        active = {"job": {"issue": 36, "ticket": "SEO-01", "base": "frontend"}, "attempted_base": target}
+        entry = {"updated": "same", "active": active}
+        scheduler = {"active": None, "parked": {"36": entry}}
+        with patch.object(automation, "read_attestation", return_value=attestation):
+            automation.wake_parked(scheduler, queue)
+            self.assertNotIn("36", scheduler["parked"])
+            self.assertIs(scheduler["resume"]["36"], active)
+            active["base_advance_adr_policy"] = automation.BASE_ADVANCE_ADR_POLICY
+            scheduler["parked"]["36"] = entry
+            automation.wake_parked(scheduler, queue)
+            self.assertIn("36", scheduler["parked"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -777,13 +777,80 @@ def allowed_integration_paths(spec):
     return paths
 
 
-def integration_overlays(spec):
+BASE_ADVANCE_ADR_POLICY = 1
+ADR_INDEX = "docs/adr/README.md"
+NUMBERED_ADR = re.compile(r"docs/adr/[0-9]{4}-[a-z0-9][a-z0-9-]*\.md")
+ADR_REVIEW_BLOCK = re.compile(r"^BASE_ADVANCE_ADR_REVIEW\n~~~json\n(.*?)\n~~~$", re.M | re.S)
+
+
+def validate_base_advance_adr_scope(spec, paths, outside):
+    """Allow explicitly reviewed new ADRs and their matching index entry."""
+    if not spec.get("base_advance") or any(
+        path != ADR_INDEX and not NUMBERED_ADR.fullmatch(path) for path in outside
+    ):
+        raise Blocked("Integration has changes beyond the accepted lane histories: " + repr(sorted(outside)))
+
+    root = delivery.APP_REPO
+    receipt = root / spec["evidence"]
+    if not receipt.is_file() or receipt.is_symlink() or receipt.resolve() != receipt:
+        raise Blocked("Base advance ADR approval needs the retained review receipt")
+    manifest = receipt.read_text()
+    blocks = ADR_REVIEW_BLOCK.findall(manifest)
+    if len(blocks) != 1 or manifest.splitlines().count("BASE_ADVANCE_ADR_REVIEW") != 1:
+        raise Blocked("Architecture review must explicitly approve these ADR paths: " + repr(sorted(outside)))
+    try:
+        approval = json.loads(blocks[0])
+    except ValueError:
+        raise Blocked("The base advance ADR review block is invalid JSON") from None
+    if not isinstance(approval, dict) or any(
+        approval.get(key) != value for key, value in {
+            "reviewer": "platform-architect",
+            "decision": "APPROVED",
+            "published_head": spec["head"],
+            "target_head": spec["source_head"],
+        }.items()
+    ):
+        raise Blocked("The ADR review must approve the exact published head and target base")
+    entries = approval.get("files")
+    if not isinstance(entries, list):
+        raise Blocked("The ADR review must list exact paths and their reasons")
+    approved = set()
+    for entry in entries:
+        name = entry.get("path") if isinstance(entry, dict) else None
+        reason = entry.get("reason") if isinstance(entry, dict) else None
+        if (
+            not isinstance(name, str) or name in approved or name not in paths
+            or (name != ADR_INDEX and not NUMBERED_ADR.fullmatch(name))
+            or not isinstance(reason, str) or not reason.strip()
+        ):
+            raise Blocked("The ADR review contains a duplicate, unrelated, or unexplained path")
+        approved.add(name)
+    if not outside.issubset(approved):
+        raise Blocked("The architecture review is missing exact ADR paths: " + repr(sorted(outside - approved)))
+
+    for name in outside:
+        candidate = root / name
+        if not candidate.is_file() or candidate.resolve() != candidate or delivery.file_mode(candidate) != "100644":
+            raise Blocked(f"The ADR exception requires a regular Markdown file: {name}")
+        if name != ADR_INDEX and any(
+            git("ls-tree", parent, "--", name) for parent in (spec["head"], spec["source_head"])
+        ):
+            raise Blocked(f"Base advance ADR exceptions cannot rewrite an existing ADR: {name}")
+    if ADR_INDEX in outside:
+        index = (root / ADR_INDEX).read_text()
+        if not any(Path(name).name in index for name in approved if name != ADR_INDEX):
+            raise Blocked("The out-of-scope ADR index edit must link a reviewed ADR")
+
+
+def integration_overlays(spec, *, reviewed_paths=None):
     paths = {
         *git("diff", "--name-only", "-z").split("\0"),
         *git("ls-files", "--others", "--exclude-standard", "-z").split("\0"),
     } - {""}
-    if not paths.issubset(allowed_integration_paths(spec) | {spec["evidence"]}):
-        raise Blocked("Integration has changes beyond the accepted lane histories")
+    review_paths = paths if reviewed_paths is None else set(reviewed_paths)
+    outside = review_paths - allowed_integration_paths(spec) - {spec["evidence"]}
+    if outside:
+        validate_base_advance_adr_scope(spec, review_paths, outside)
     for path in paths:
         delivery.reject_protected_path(delivery.normalize_repo_path(path))
         delivery.ensure_safe_symlink(path)
@@ -847,7 +914,7 @@ def prepare_integration(job, spec, path, save):
     if reviewed is not None:
         if index_hash(reviewed) != spec["other_index"] or overlay_manifest(reviewed, path) != reviewed:
             raise Blocked("Reviewed integration overlays or unrelated staged paths changed")
-        if not set(integration_overlays(spec)).issubset(reviewed):
+        if not set(integration_overlays(spec, reviewed_paths=reviewed)).issubset(reviewed):
             raise Blocked("New files appeared after integration review")
         git("add", "--all", "--", *reviewed)
         git("diff", "--cached", "--check")
@@ -1448,8 +1515,16 @@ def base_advance_prompt(job, spec):
         f"The first parent is the last published head {spec['head']}; "
         f"the second parent is the current {job['base']} head {spec['source_head']}. "
         "Delegate diagnosis to ci-recovery-reviewer, then use one writing builder and independent review. "
-        "Preserve the accepted ticket's scope and its original evidence. Resolve only the merge conflicts "
-        "and reconcile affected generated artifacts. If SEC-03 inputs changed, regenerate the manifest's "
+        "Start by inspecting the retained candidate and any prior verification. Preserve the accepted ticket's "
+        "scope and its original evidence. Resolve merge conflicts and reconcile affected generated artifacts. "
+        "When completing this same ticket requires a new numbered ADR or its index entry outside the lane "
+        "diff, delegate an independent review of those exact files to platform-architect. Ask for the "
+        "same-ticket justification for each path. The index must link an approved ADR. Once the review "
+        "approves them, append a standalone BASE_ADVANCE_ADR_REVIEW line to the receipt followed by a "
+        "~~~json block with reviewer (platform-architect), decision (APPROVED), published_head, target_head, "
+        "and files (objects with path and reason), then close the block with a standalone ~~~ line. "
+        "Use the two full parent SHAs in the block. The exception "
+        "is limited to new numbered ADRs and the related index. If SEC-03 inputs changed, regenerate the manifest's "
         "file digests with its repository tool, preserve the historical baseHead and generatedAt, and "
         "run its --check mode. Regenerate affected OpenAPI contracts with the pinned generator. "
         "Run the issue acceptance mapping, applicable focused tests, the production audit with the pinned "
@@ -1488,6 +1563,7 @@ def recover_stale_ticket(job, attestation, target, active, save, progress):
         raise Blocked("The published ticket PR is no longer open")
     delivery.require_clean_worktree()
     active["attempted_base"] = target
+    active["base_advance_adr_policy"] = BASE_ADVANCE_ADR_POLICY
     save()
     # Draft status freezes the existing PR while the retained branch is refreshed.
     if not pr["isDraft"]:
@@ -2034,7 +2110,17 @@ def parked_base_advanced(queue, number, active):
     ):
         return False
     target = queue.heads[job["base"]]
-    return target != active.get("attempted_base") and base_advance_needed(attestation, target)
+    review = pending.get("review") or {}
+    review_policy_changed = (
+        pending.get("target") == target
+        and bool(review.get("pre_review_index"))
+        and not review.get("reviewed_overlays")
+        and not review.get("accepted_tree")
+        and active.get("base_advance_adr_policy", 0) < BASE_ADVANCE_ADR_POLICY
+    )
+    return (target != active.get("attempted_base") or review_policy_changed) and base_advance_needed(
+        attestation, target,
+    )
 
 
 def wake_parked(state, queue):
