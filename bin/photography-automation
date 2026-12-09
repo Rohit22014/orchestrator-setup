@@ -431,13 +431,20 @@ def require_green(pr, *, require_review=True):
     pending = False
     for check in checks:
         if check.get("__typename") == "CheckRun":
-            if check.get("status") != "COMPLETED":
-                pending = True
-                continue
             verify_check = (
                 check.get("name") == "verify"
                 and check.get("workflowName", VERIFY_WORKFLOW) == VERIFY_WORKFLOW
             )
+            if check.get("status") != "COMPLETED":
+                if verify_check and check.get("detailsUrl"):
+                    run = application_workflow(pr)
+                    if run["status"] == "completed" and run["conclusion"] == "success":
+                        verified = True
+                        continue
+                    if run["status"] == "completed" and run["conclusion"] == "failure":
+                        raise HostedFailure("GitHub's application verify job failed on the published head")
+                pending = True
+                continue
             if check.get("conclusion") not in {"SUCCESS", "NEUTRAL", "SKIPPED"}:
                 if verify_check:
                     raise HostedFailure("GitHub's application verify job failed on the published head")
@@ -1811,7 +1818,7 @@ def refresh_parked_watch(queue, number, entry):
         return entry.get("watch_pr")
     current = current_ticket_attestation(queue, number)
     if current is None:
-        return entry.get("watch_pr")
+        return None
     _, attestation = current
     pr_number = attestation["pull_request_number"]
     head = attestation["publication_commit"]
@@ -1856,8 +1863,6 @@ def choose_reviewed_merge(queue, state, progress):
             pr = pr_view(args.pr)
             require_pr(pr, args.pr, attestation["branch"], args.base, args.commit)
             gate_automatic_merge(args)
-        except (Waiting, HostedFailure):
-            continue
         except Blocked as error:
             reason = str(error)
             progress.event(

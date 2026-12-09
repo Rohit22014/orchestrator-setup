@@ -361,6 +361,20 @@ class HostedRetryTests(unittest.TestCase):
             self.assertEqual(lookup.call_args.args, ("run", "view", "400"))
         progress.event.assert_called_once()
 
+    def test_exact_run_can_resolve_a_stale_pending_verify_rollup(self):
+        pr = self.pr()
+        pr["statusCheckRollup"][0].update(status="IN_PROGRESS", conclusion=None)
+        with patch.object(automation, "application_workflow", return_value={
+            "status": "completed", "conclusion": "success",
+        }):
+            automation.require_green(pr)
+            pr["statusCheckRollup"].append({
+                "__typename": "CheckRun", "name": "other required check",
+                "status": "IN_PROGRESS", "conclusion": None,
+            })
+            with self.assertRaises(automation.Waiting):
+                automation.require_green(pr)
+
     def test_repeat_failure_and_mismatched_sha_never_trigger_rerun(self):
         pr = self.pr()
         with (
@@ -383,8 +397,22 @@ class ParkedTicketTests(unittest.TestCase):
         state = {"active": working, "parked": {}}
         automation.park_issue(state, issue, watch=True)
         self.assertIsNone(state["active"])
-        with patch.object(automation, "ready_parked_pr", return_value=True):
-            automation.wake_parked(state, SimpleNamespace(issues={23: issue}, items={}))
+        branch = "EVENT-02/event-editor"
+        queue = SimpleNamespace(
+            issues={23: {**issue, "state": "OPEN", "title": "[EVENT-02] Event editor"}},
+            items={23: {"status": "In Review", "integration branch": "frontend"}},
+            heads={"frontend": "b" * 40}, merged=[],
+            open=[{"number": 112, "headRefOid": "a" * 40, "headRefName": branch,
+                   "baseRefName": "frontend", "isCrossRepository": False}],
+        )
+        attestation = {"issue": 23, "ticket": "EVENT-02", "base": "frontend", "phase": "IN_REVIEW",
+                       "pull_request_number": 112, "publication_commit": "a" * 40, "branch": branch}
+        with (
+            patch.object(automation, "ready_parked_pr", return_value=True),
+            patch.object(automation, "commit_ancestor", return_value=True),
+            patch.object(automation, "read_attestation", return_value=attestation),
+        ):
+            automation.wake_parked(state, queue)
         automation.activate_job(state, job)
         self.assertTrue(state["active"]["worktree_claimed"])
         self.assertEqual(state["active"]["worktree_path"], "/app/tmp/EVENT-02")
