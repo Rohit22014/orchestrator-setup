@@ -876,6 +876,38 @@ def verify_integration_commit(spec, head):
         raise Blocked("The integration commit no longer matches the accepted merge tree and parents")
 
 
+def adr_numbers_at(commit):
+    decisions = {}
+    for path in git("ls-tree", "-r", "--name-only", commit, "--", "docs/adr").splitlines():
+        if NUMBERED_ADR.fullmatch(path):
+            decisions.setdefault(Path(path).name[:4], set()).add(path)
+    return decisions
+
+
+def base_advance_adr_collisions(spec):
+    published = adr_numbers_at(spec["head"])
+    accepted = adr_numbers_at(spec["source_head"])
+    return {
+        number: sorted(paths) for number, paths in accepted.items()
+        if published.get(number, set()) - paths
+    }
+
+
+def verify_base_adr_collisions(spec, collisions):
+    adr_root = delivery.APP_REPO / "docs" / "adr"
+    for number, preserved in collisions.items():
+        remaining = {
+            f"docs/adr/{path.name}" for path in adr_root.glob(f"{number}-*.md")
+            if NUMBERED_ADR.fullmatch(f"docs/adr/{path.name}") and path.is_file()
+        }
+        if remaining != set(preserved):
+            raise Blocked(f"ADR {number} still collides; keep the lane decision and renumber the ticket ADR")
+        for path in preserved:
+            candidate = delivery.APP_REPO / path
+            if candidate.resolve() != candidate or delivery.blob_hash(path) != delivery.commit_blob_oid(spec["source_head"], path):
+                raise Blocked(f"Base advance must preserve the accepted lane decision {path}")
+
+
 def validate_base_advance_artifacts(job, spec, manifest):
     expected = f"AUTOMATION_REVIEW_ATTEMPT: {spec['review_attempt']}"
     lines = manifest.splitlines()
@@ -891,6 +923,7 @@ def validate_base_advance_artifacts(job, spec, manifest):
         or delivery.blob_hash(original) != delivery.commit_blob_oid(spec["head"], original)
     ):
         raise Blocked("The original acceptance evidence must be preserved; record corrections in the base-advance receipt")
+    verify_base_adr_collisions(spec, spec.get("adr_collisions", {}))
     delivery.validate_worktree_followups(job["ticket"])
 
 
@@ -957,6 +990,7 @@ def prepare_integration(job, spec, path, save, *, heartbeat=None):
         raise Blocked("The pending integration index changed outside the scheduler")
     if spec.get("base_advance"):
         spec["review_attempt"] = secrets.token_hex(16)
+        spec["adr_collisions"] = base_advance_adr_collisions(spec)
         save()
         prompt, log = base_advance_prompt(job, spec), "base-advance"
     else:
@@ -1593,6 +1627,7 @@ def base_advance_prompt(job, spec):
         "Record subsequent corrections in the new receipt. Resolve merge conflicts and reconcile affected "
         "generated artifacts. If both parents used the same ADR number for different decisions, preserve "
         "the accepted base ADR and assign the ticket decision the next free number, then review its references. "
+        f"ADR numbers with accepted lane files to preserve: {json.dumps(spec.get('adr_collisions', {}))}. "
         "When completing this same ticket requires a new numbered ADR or its index entry outside the lane "
         "diff, delegate an independent review of those exact files to platform-architect. Ask for the "
         "same-ticket justification for each path. The index must link an approved ADR. Once the review "

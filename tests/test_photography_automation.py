@@ -937,6 +937,29 @@ class EvidenceReviewTests(unittest.TestCase):
                 with self.assertRaisesRegex(automation.Blocked, "original acceptance evidence"):
                     automation.validate_base_advance_artifacts({}, spec, manifest)
 
+
+    def test_base_advance_preserves_the_lanes_adr_when_numbers_collide(self):
+        spec = {"head": "a" * 40, "source_head": "b" * 40}
+        ticket_adr = "docs/adr/0050-search-metadata.md"
+        lane_adr = "docs/adr/0050-admin-queues.md"
+        with patch.object(automation, "git", side_effect=[ticket_adr, lane_adr]):
+            collisions = automation.base_advance_adr_collisions(spec)
+        self.assertEqual(collisions, {"0050": [lane_adr]})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / lane_adr).parent.mkdir(parents=True)
+            (root / lane_adr).write_text("Accepted lane decision")
+            (root / ticket_adr).write_text("Ticket decision")
+            with patch.object(automation.delivery, "APP_REPO", root):
+                with self.assertRaisesRegex(automation.Blocked, "still collides"):
+                    automation.verify_base_adr_collisions(spec, collisions)
+                (root / ticket_adr).rename(root / "docs/adr/0051-search-metadata.md")
+                with (
+                    patch.object(automation.delivery, "blob_hash", return_value="c" * 40),
+                    patch.object(automation.delivery, "commit_blob_oid", return_value="c" * 40),
+                ):
+                    automation.verify_base_adr_collisions(spec, collisions)
+
     def test_heartbeat_reports_only_an_observed_running_process(self):
         process = unittest.mock.Mock()
         process.wait.side_effect = [subprocess.TimeoutExpired("opencode", 300), 0]
