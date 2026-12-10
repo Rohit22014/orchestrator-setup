@@ -4,6 +4,7 @@
   "default_agent": "orchestrator",
   "model": "opencode-go/deepseek-v4.1-flash",
   "small_model": "opencode-go/deepseek-v4.1-flash",
+  "websearch": { "provider": "tinyfish" },
   "subagent_depth": 1,
   "share": "disabled",
   "instructions": [
