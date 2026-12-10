@@ -12,7 +12,6 @@ import json
 import os
 import re
 import secrets
-import signal
 import subprocess
 import sys
 import tempfile
@@ -1179,20 +1178,18 @@ def prepare_worktree(job, resuming, expected_path=None):
 
 
 def wait_for_agent(process, heartbeat):
+    if heartbeat is None:
+        return process.wait()
+
     started = time.monotonic()
-    deadline = started + 5400
     while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return process.poll()
         try:
-            return process.wait(timeout=min(remaining, 300) if heartbeat else remaining)
+            return process.wait(timeout=300)
         except subprocess.TimeoutExpired:
             result = process.poll()
             if result is not None:
                 return result
-            if heartbeat and time.monotonic() < deadline:
-                heartbeat(int(time.monotonic() - started))
+            heartbeat(int(time.monotonic() - started))
 
 
 def review_heartbeat(progress, job, stage):
@@ -1223,16 +1220,6 @@ def launch_agent(path, prompt, log_file, *, heartbeat=None):
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
         code = wait_for_agent(process, heartbeat)
-        if code is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-                process.wait(timeout=15)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-                process.wait()
-            except ProcessLookupError:
-                process.wait()
-            raise Blocked("OpenCode exceeded its 90-minute ticket budget")
     if code != 0:
         raise Blocked(f"OpenCode stopped with exit code {code}. See the private runner log.")
 

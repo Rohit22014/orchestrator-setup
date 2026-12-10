@@ -960,14 +960,18 @@ class EvidenceReviewTests(unittest.TestCase):
                 ):
                     automation.verify_base_adr_collisions(spec, collisions)
 
-    def test_heartbeat_reports_only_an_observed_running_process(self):
+    def test_heartbeat_continues_past_previous_runtime_limits(self):
         process = unittest.mock.Mock()
-        process.wait.side_effect = [subprocess.TimeoutExpired("opencode", 300), 0]
+        process.wait.side_effect = [
+            subprocess.TimeoutExpired("opencode", 300),
+            subprocess.TimeoutExpired("opencode", 300),
+            0,
+        ]
         process.poll.return_value = None
         report = unittest.mock.Mock()
-        with patch.object(automation.time, "monotonic", side_effect=[1000, 1000, 1300, 1300, 1300]):
+        with patch.object(automation.time, "monotonic", side_effect=[1000, 1300, 7600]):
             self.assertEqual(automation.wait_for_agent(process, report), 0)
-        report.assert_called_once_with(300)
+        self.assertEqual(report.call_args_list, [unittest.mock.call(300), unittest.mock.call(6600)])
 
 
 

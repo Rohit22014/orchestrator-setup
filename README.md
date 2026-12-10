@@ -131,9 +131,10 @@ boundary once the normal queue and dependency checks allow it.
 The evidence reviewer checks the final receipt and follow-up schema after the
 builder reconciles the architecture, privacy, and QA findings. Base advances
 require a fresh review receipt for the current attempt and preserve the original
-evidence before staging. The runner reports long-running reviews to Discord
-every five minutes while the process remains live. The final gate receives
-authenticated PR, branch, issue, and Project evidence from the scheduler.
+evidence before staging. OpenCode runs without a ticket runtime limit. The runner
+reports long-running reviews to Discord every five minutes while the process
+remains live. The final gate receives authenticated PR, branch, issue, and
+Project evidence from the scheduler.
 
 ### Follow-up evidence
 

@@ -14,5 +14,5 @@ LoadCredential=discord-bot-token:%h/.config/opencode/photography-portfolio-platf
 LoadCredential=discord-guild-id:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-guild-id
 LoadCredential=discord-channel-id:%h/.config/opencode/photography-portfolio-platform-app/automation-discord-channel-id
 ExecStart=%h/orchestrator-setup/bin/photography-automation run
-TimeoutStartSec=100min
+TimeoutStartSec=infinity
 UMask=0077
