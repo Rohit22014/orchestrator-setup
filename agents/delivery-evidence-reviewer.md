@@ -16,6 +16,11 @@ permission:
   edit: deny
   external_directory: deny
   task: deny
+  skill:
+    "*": deny
+    photo-acceptance-gate: allow
+    photo-change-risk: allow
+    photo-base-advance: allow
   bash:
     "*": deny
     "git status*": allow
@@ -50,3 +55,5 @@ or concrete blocking findings to the orchestrator.
 Do not edit files, delegate, run application tests, or mutate GitHub. The
 builder owns fixes, the scheduler verifies remote facts, and the orchestrator
 records PASS only after the blockers are resolved.
+
+Load photo-acceptance-gate and photo-change-risk. Inspect prior domain reports and confirm each finding is resolved on this candidate. Load photo-base-advance for refreshed drafts.

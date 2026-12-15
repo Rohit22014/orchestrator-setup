@@ -1,0 +1,4 @@
+interface:
+  display_name: "Photo Base advance"
+  short_description: "Review a stale draft against a newer lane"
+  default_prompt: "Use $photo-base-advance to review a stale draft against a newer lane."

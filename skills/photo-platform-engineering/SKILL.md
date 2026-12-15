@@ -1,6 +1,6 @@
 ---
 name: photo-platform-engineering
-description: Apply photography-platform engineering constraints for TypeScript workspaces, CI and dependencies, Fastify/OpenAPI contracts, PostgreSQL/PostGIS migrations, upload and media workers, observability, and performance. Use when a ticket creates or changes production code, package boundaries, automation, dependencies, API schemas, persistence, background jobs, media processing, telemetry, capacity, or recovery behavior.
+description: Apply photography-platform engineering constraints for TypeScript workspaces, CI and dependencies, Fastify/OpenAPI contracts, PostgreSQL/PostGIS migrations, upload and media workers, observability, and performance. Use when a ticket creates or changes production code, package boundaries, automation, dependencies, API schemas, persistence, background jobs, media processing, telemetry, capacity, image delivery, bundle budgets, deployment, release readiness or recovery behavior.
 ---
 
 # Photo platform engineering
@@ -16,6 +16,8 @@ Load only the reference files that match the selected ticket. Combine them when 
 | PostgreSQL, PostGIS, schema changes, backfills, retention or rollback | [postgres-postgis.md](references/postgres-postgis.md) |
 | uploads, object storage, queues, Sharp/libvips, derivatives or quarantine | [media-workers.md](references/media-workers.md) |
 | logging, metrics, traces, alerts, runbooks, capacity or performance | [observability-performance.md](references/observability-performance.md) |
+| responsive images, Grid and Globe bundles, rendering or Core Web Vitals | [frontend-performance.md](references/frontend-performance.md) |
+| deployment, rollback, restore drills, release checks or launch readiness | [release-readiness.md](references/release-readiness.md) |
 
 Load "photo-adr-contract" as well when the ticket crosses a material boundary or leaves compatibility, ownership, migration, privacy, or rollback semantics unresolved. Load "photo-privacy-review" for protected-data flows.
 

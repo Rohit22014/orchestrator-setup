@@ -4,23 +4,23 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
-const CONFIG_ROOT = "/home/rohit/.config/opencode/photography-portfolio-platform-app";
+const INSTALL_ROOT = "/home/rohit/.config/opencode/photography-portfolio-platform-app";
+const sourceMode = process.argv.includes("--source");
+const CONFIG_ROOT = sourceMode ? resolve(dirname(realpathSync(process.argv[1])), "..") : INSTALL_ROOT;
+const BIN = sourceMode ? join(CONFIG_ROOT, "bin") : "/home/rohit/.local/bin";
 const APP_ROOT = "/home/rohit/photography-portfolio-platform-app";
 const PLANNING_ROOT = "/home/rohit/photography-portfolio-platform";
 const AGENTS_ROOT = join(CONFIG_ROOT, "agents");
 const SKILLS_ROOT = join(CONFIG_ROOT, "skills");
-const RUNTIME_SUPERVISOR = "/home/rohit/.local/bin/photography-runtime-supervisor";
+const RUNTIME_SUPERVISOR = join(BIN, "photography-runtime-supervisor");
 
 const expectedAgents = {
-  orchestrator: ["primary", "opencode-go/deepseek-v4.1-flash", "max"],
+  orchestrator: ["primary", "opencode-go/deepseek-v4.1-flash", "high"],
   "platform-architect": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "frontend-builder": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "backend-builder": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "privacy-security-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
-  "repo-scout": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "qa-accessibility-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
-  "post-merge-coordinator": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
-  "ci-recovery-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "delivery-evidence-reviewer": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
   "runtime-cleanup-coordinator": ["subagent", "opencode-go/deepseek-v4.1-flash", "high"],
 };
@@ -30,15 +30,14 @@ const allowedDelegates = new Set([
   "frontend-builder",
   "backend-builder",
   "privacy-security-reviewer",
-  "repo-scout",
   "qa-accessibility-reviewer",
-  "post-merge-coordinator",
-  "ci-recovery-reviewer",
   "delivery-evidence-reviewer",
   "runtime-cleanup-coordinator",
 ]);
 
 const requiredSkills = new Set([
+  "photo-repository-orientation", "photo-change-risk", "photo-ci-recovery",
+  "photo-verification-harness", "photo-base-advance", "photo-frontend-design",
   "photo-ticket-intake",
   "photo-acceptance-gate",
   "photo-privacy-review",
@@ -116,9 +115,11 @@ function listDirectories(root) {
 
 function validateConfig() {
   record(existsSync(CONFIG_ROOT), "local configuration exists", CONFIG_ROOT);
-  record(existsSync(APP_ROOT), "implementation repository exists", APP_ROOT);
-  record(realpathSync(CONFIG_ROOT) !== realpathSync(APP_ROOT), "configuration is outside implementation repository");
-  record(!realpathSync(CONFIG_ROOT).startsWith(realpathSync(APP_ROOT) + "/"), "configuration is not nested in implementation repository");
+  if (!sourceMode) {
+    record(existsSync(APP_ROOT), "implementation repository exists", APP_ROOT);
+    record(realpathSync(CONFIG_ROOT) !== realpathSync(APP_ROOT), "configuration is outside implementation repository");
+    record(!realpathSync(CONFIG_ROOT).startsWith(realpathSync(APP_ROOT) + "/"), "configuration is not nested in implementation repository");
+  }
   record(resolve(CONFIG_ROOT) !== resolve(PLANNING_ROOT), "configuration is not the planning repository");
 
   const configPath = join(CONFIG_ROOT, "opencode.json");
@@ -140,7 +141,7 @@ function validateConfig() {
     config.small_model === "opencode-go/deepseek-v4.1-flash",
     "small model is DeepSeek V4.1 Flash",
   );
-  record(config.subagent_depth === 1, "subagent depth is one");
+  record(config.experimental?.subagent_depth === 1, "subagent depth is one");
   record(config.share === "disabled", "sharing is disabled");
   record(config.permission?.external_directory === "deny", "global external-directory access is denied");
   record(config.permission?.task === "deny", "global task delegation is denied");
@@ -148,22 +149,25 @@ function validateConfig() {
 
   const instructions = Array.isArray(config.instructions) ? config.instructions : [];
   record(instructions.length > 0, "project instructions are configured");
+  record(!instructions.some(path => path.includes("docs/project/*")), "project documents load on demand");
   record(!instructions.some((item) => resolve(item).startsWith(PLANNING_ROOT + "/") || resolve(item) === PLANNING_ROOT), "instructions exclude planning repository");
-  record(instructions.every((item) => item.startsWith(APP_ROOT + "/") || item.startsWith(CONFIG_ROOT + "/")), "instructions are scoped to app or local configuration");
+  record(instructions.every((item) => item.startsWith(APP_ROOT + "/") || item.startsWith(INSTALL_ROOT + "/")), "instructions are scoped to app or local configuration");
 
-  for (const forbidden of [".opencode", "opencode.json", "AGENTS.md"]) {
-    record(!existsSync(join(APP_ROOT, forbidden)), "repository excludes local orchestrator artifact", forbidden);
+  if (!sourceMode) {
+    for (const forbidden of [".opencode", "opencode.json", "AGENTS.md"]) {
+      record(!existsSync(join(APP_ROOT, forbidden)), "repository excludes local orchestrator artifact", forbidden);
+    }
+
+    const remoteConfig = join(APP_ROOT, ".git", "config");
+    if (existsSync(remoteConfig)) {
+      const gitConfig = read(remoteConfig);
+      record(gitConfig.includes("Rohit22014/photography-portfolio-platform-app"), "origin targets implementation repository");
+      record(!gitConfig.includes("Rohit22014/photography-portfolio-platform.git"), "origin excludes planning repository");
+    } else {
+      failures.push("implementation repository Git configuration is missing");
+    }
+
   }
-
-  const remoteConfig = join(APP_ROOT, ".git", "config");
-  if (existsSync(remoteConfig)) {
-    const gitConfig = read(remoteConfig);
-    record(gitConfig.includes("Rohit22014/photography-portfolio-platform-app"), "origin targets implementation repository");
-    record(!gitConfig.includes("Rohit22014/photography-portfolio-platform.git"), "origin excludes planning repository");
-  } else {
-    failures.push("implementation repository Git configuration is missing");
-  }
-
   const actualAgents = readdirSync(AGENTS_ROOT)
     .filter((file) => file.endsWith(".md"))
     .map((file) => file.slice(0, -3))
@@ -193,7 +197,7 @@ function validateConfig() {
     }
 
     if (name === "orchestrator") {
-      record(/^\s{2}edit:\s*ask\s*$/m.test(yaml), "orchestrator direct edits require approval");
+      record(/^\s{2}edit:\s*deny\s*$/m.test(yaml), "orchestrator direct edits denied");
       record(setEquals(new Set(allowedNames(yaml, "task")), allowedDelegates), "orchestrator delegation roster is exact");
       for (const skill of ["photo-platform-engineering", "photo-integration-readiness", "photo-orchestrator-evaluation"]) {
         record(skills.includes(skill), "orchestrator can load selective skill", skill);
@@ -207,7 +211,7 @@ function validateConfig() {
       ]) {
         record(yaml.includes(denial), "orchestrator prohibited operation remains denied", denial);
       }
-      record(yaml.includes('"photography-ticket-delivery complete*": deny'), "completion requires the owner terminal");
+      record(yaml.includes('"photography-ticket-delivery complete*": deny'), "OpenCode cannot invoke scheduler completion");
       record(yaml.includes('"photography-ticket-delivery amend *": allow'), "orchestrator can append guarded post-publication amendments");
       record(yaml.includes('"gh pr checks *": allow'), "orchestrator can poll read-only PR checks");
       record(yaml.includes('"photography-runtime-supervisor status*": allow'), "orchestrator can inspect runtime supervisor");
@@ -231,36 +235,20 @@ function validateConfig() {
         record(yaml.includes('"git push*": deny'), name + " cannot push");
         record(yaml.includes('"photography-ticket-delivery *": deny'), name + " cannot invoke delivery helper");
         record(yaml.includes('"photography-runtime-supervisor status*": allow'), name + " can inspect runtime supervisor");
-      }
-      if (name === "frontend-builder") {
-        for (const requirement of [
-          "## Bounded verification and resource ownership",
-          "Never use `spawnSync`, `execFileSync`",
-          "explicit bounded deadlines",
-          "progress at least once per minute",
-          "Do not hide authoritative execution behind `grep`, `head`, or `tail`",
-          "idempotent `finally` path",
-          "Terminate only resources created by the current harness",
-          "leaves no owned listeners, processes, browser sessions, or running containers",
-        ]) {
-          record(body.includes(requirement), "frontend builder enforces bounded verification lifecycle", requirement);
+        record(skills.includes("photo-verification-harness") && body.includes("photo-verification-harness"),
+          name + " loads bounded verification guidance");
+        const harness = read(join(SKILLS_ROOT, "photo-verification-harness", "SKILL.md"));
+        for (const text of ["explicit bounded deadlines", "spawnSync", "finally", "progress at least once per minute",
+          "Close consumers before producers", "photography-runtime-supervisor status", "leaked resources"]) {
+          record(harness.includes(text), "bounded verification requirement", text);
         }
       }
-      if (name === "backend-builder") {
-        for (const requirement of [
-          "## Bounded verification and resource ownership",
-          "explicit bounded deadlines",
-          "idempotent",
-          "Attach non-throwing error listeners",
-          "close consumers before producers",
-          "photography-runtime-supervisor status",
-          "SIGKILL",
-          "Docker removal",
-        ]) {
-          record(body.includes(requirement), "backend builder enforces bounded verification lifecycle", requirement);
-        }
+      if (name === "platform-architect") {
+        record(skills.includes("photo-ci-recovery"), "architect can diagnose CI");
       }
       if (name === "qa-accessibility-reviewer") {
+        record(allowedNames(yaml, "bash").every((cmd) => /^(git |gh )/.test(cmd)), "QA executes no web client or scripts");
+        record(/^  "\*": deny$/m.test(yaml), "QA denies unlisted tools");
         record(!/^\s{2}webfetch:\s*allow\s*$/m.test(yaml), "QA reviewer cannot webfetch GitHub API");
         record(!/^\s{2}websearch:\s*allow\s*$/m.test(yaml), "QA reviewer cannot websearch around CLI controls");
         record(yaml.includes('"gh api *": deny'), "QA reviewer denies gh api");
@@ -273,37 +261,6 @@ function validateConfig() {
         ]) {
           record(yaml.includes(command), "QA reviewer uses read-only high-level GitHub CLI", command);
         }
-      }
-      if (name === "post-merge-coordinator") {
-        record(!/^\s{2}webfetch:\s*allow\s*$/m.test(yaml), "post-merge coordinator cannot webfetch GitHub API");
-        record(!/^\s{2}websearch:\s*allow\s*$/m.test(yaml), "post-merge coordinator cannot websearch around CLI controls");
-        record(yaml.includes('"gh *": deny'), "post-merge coordinator denies unlisted GitHub CLI commands");
-        record(yaml.includes('"gh api *": deny'), "post-merge coordinator denies gh api");
-        record(yaml.includes('"photography-ticket-delivery complete*": deny'), "coordinator cannot invoke owner completion");
-        record(!yaml.includes('"gh pr merge *": allow'), "coordinator cannot invoke merge");
-        record(!yaml.includes('"gh pr ready *": allow'), "coordinator cannot mark a PR ready");
-        for (const command of [
-          '"gh issue view *": allow',
-          '"gh pr view *": allow',
-          '"gh pr checks *": allow',
-          '"gh project item-list *": allow',
-        ]) {
-          record(yaml.includes(command), "post-merge coordinator uses high-level CLI evidence", command);
-        }
-        for (const requirement of [
-          "the owner can run the completion command",
-          "exact accepted SHA",
-          "branch and\nworktree remain",
-          "Do not create a branch or worktree",
-        ]) {
-          record(body.includes(requirement), "post-merge coordinator enforces approval and retention", requirement);
-        }
-      }
-      if (name === "ci-recovery-reviewer") {
-        record(yaml.includes('"gh *": deny'), "CI recovery denies unlisted GitHub commands");
-        record(allowedNames(yaml, "bash").every((command) =>
-          /^git (status|diff --name-status|merge-base|rev-parse)/.test(command)
-        ), "CI recovery executes only read-only Git inspection");
       }
       if (name === "delivery-evidence-reviewer") {
         record(allowedNames(yaml, "bash").every((command) =>
@@ -360,7 +317,7 @@ function validateConfig() {
     }
   }
 
-  const opencodeWrapper = "/home/rohit/.local/bin/opencode-photography-app";
+  const opencodeWrapper = join(BIN, "opencode-photography-app");
   record(existsSync(opencodeWrapper), "dedicated OpenCode wrapper exists");
   if (existsSync(opencodeWrapper)) {
     record(
@@ -381,7 +338,8 @@ function validateConfig() {
       }
     }
     record(wrapper.includes('setsid "${photography_runtime_supervisor}" monitor'), "wrapper launches detached runtime supervisor");
-    record(!wrapper.includes('"--auto is prohibited for the guarded photography workflow"'), "wrapper accepts owner-authorized auto mode");
+    record(wrapper.includes("PHOTOGRAPHY_SCHEDULED_PROFILE") && wrapper.includes("Scheduled auto-approval is disabled"),
+      "scheduled wrapper requires a dedicated profile without auto-approval");
     record(wrapper.includes('exec "${photography_opencode}" "$@"'), "wrapper preserves OpenCode PID through exec");
   }
   record(existsSync(RUNTIME_SUPERVISOR), "runtime supervisor exists", RUNTIME_SUPERVISOR);
@@ -398,17 +356,19 @@ function validateConfig() {
     record(!/\[\s*["']docker["']\s*,\s*["'](?:stop|rm|rmi|compose|system|container|image|network|volume|builder|buildx)["']/s.test(supervisor), "runtime supervisor performs no Docker mutation");
     record(!/git\s+(?:clean|reset|checkout|worktree|branch)|os\.remove|os\.unlink|shutil\.rmtree/.test(supervisor), "runtime supervisor performs no Git or filesystem cleanup");
   }
-  const deliveryHelper = "/home/rohit/.local/bin/photography-ticket-delivery";
+  const deliveryHelper = join(BIN, "photography-ticket-delivery");
   record(existsSync(deliveryHelper), "guarded ticket-delivery helper exists");
   if (existsSync(deliveryHelper)) {
     const helper = read(deliveryHelper);
     record(/subparsers\.add_parser\(\s*["']amend["']/s.test(helper), "delivery helper exposes append-only amend command");
     record(helper.includes('"--match-head-commit", args.commit'), "delivery helper requires the accepted GitHub PR head at merge");
-    record(helper.includes("sys.stdin.isatty()"), "delivery helper requires an interactive owner terminal");
+    record(helper.includes("sys.stdin.isatty()") && helper.includes("authorize_automatic(args)"),
+      "manual completion and unattended validation stay separate");
+    record(helper.includes("on_verified_merge(merge_commit)"), "verified merge can notify Discord before issue reconciliation");
     record(helper.includes("validate_amendment_chain"), "delivery helper validates append-only amendment history");
     record(helper.includes("Post-publication amendment changed the acceptance-evidence blob"), "delivery helper preserves exact evidence blobs across amendments");
     record(!/["']gh["']\s*,\s*["']api["']/s.test(helper), "delivery helper excludes gh api");
-    record(!/api\.github\.com|\/graphql\b/i.test(helper), "delivery helper excludes direct GitHub REST and GraphQL");
+    record(!/api\.github\.com|\/graphql\b|["']gh["']\s*,\s*["']browse["']|["']--web["']/i.test(helper), "delivery helper excludes direct GitHub REST and GraphQL");
     for (const command of [
       /["']gh["']\s*,\s*["']issue["']\s*,\s*["']view["']/s,
       /["']gh["']\s*,\s*["']issue["']\s*,\s*["']comment["']/s,
@@ -505,15 +465,16 @@ function skillScores() {
 function configurationHash() {
   const hash = createHash("sha256");
   const files = [
+    ...(sourceMode ? ["photography-automation", "automation_policy.py", "automation_metrics.py"].map(name => join(BIN, name)) : []),
     join(CONFIG_ROOT, "opencode.json"),
     join(CONFIG_ROOT, "AGENTS.md"),
     join(CONFIG_ROOT, "WORKFLOW.md"),
     join(CONFIG_ROOT, "package.json"),
     join(CONFIG_ROOT, "package-lock.json"),
-    "/home/rohit/.local/bin/opencode-photography-app",
+    join(BIN, "opencode-photography-app"),
     RUNTIME_SUPERVISOR,
-    "/home/rohit/.local/bin/photography-ticket-delivery",
-    "/home/rohit/.local/bin/photography-orchestrator-doctor",
+    join(BIN, "photography-ticket-delivery"),
+    join(BIN, "photography-orchestrator-doctor"),
     ...readdirSync(AGENTS_ROOT).filter((file) => file.endsWith(".md")).sort().map((file) => join(AGENTS_ROOT, file)),
     ...listDirectories(SKILLS_ROOT).flatMap((name) => {
       const root = join(SKILLS_ROOT, name);
@@ -535,7 +496,7 @@ function configurationHash() {
 }
 
 function printValidation() {
-  console.log("Photography orchestrator validation");
+  console.log(sourceMode ? "Photography orchestrator source checks (installation not probed)" : "Photography orchestrator validation");
   console.log("Config: " + CONFIG_ROOT);
   console.log("Hash: " + configurationHash());
   console.log("Passed checks: " + passes.length);
@@ -565,7 +526,7 @@ function printScores(rows) {
 
 const command = process.argv[2] || "all";
 if (!["validate", "evaluate", "all"].includes(command)) {
-  console.error("Usage: photography-orchestrator-doctor [validate|evaluate|all]");
+  console.error("Usage: photography-orchestrator-doctor [validate|evaluate|all] [--source]");
   process.exit(2);
 }
 

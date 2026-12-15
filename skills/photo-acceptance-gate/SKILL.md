@@ -5,6 +5,13 @@ description: Prove a photography-platform ticket meets every acceptance criterio
 
 # Photo acceptance gate
 
+During scheduled work use the scheduler's authenticated issue, Project, branch
+and hosted evidence in place of direct GitHub or fetch commands. The builder
+runs applicable verification. Read-only reviewers independently assess results
+and report missing proof. Never claim an unobserved result or mutate state.
+Python owns publication, verified merge, Discord notification and completion.
+
+
 Reject unsupported completion claims. Treat missing evidence as incomplete work.
 
 ## Workflow
@@ -65,8 +72,8 @@ Reject unsupported completion claims. Treat missing evidence as incomplete work.
     exact remote SHA, open draft PR, immutable evidence link, and stable issue
     comment. Do not reuse a pre-publication verdict.
 14. Evidence comments and the Project transition to `In Review` are authorized
-    only through `photography-ticket-delivery`. Merge, issue closure, `Done`,
-    force-push, remote mutation, and deletion remain approval-gated.
+    only through `photography-ticket-delivery`. OpenCode cannot merge, close issues, mark Done,
+    force-push, change remotes or delete resources.
 
 Use this traceability shape:
 

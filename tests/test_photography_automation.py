@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -73,13 +74,22 @@ class QueueTests(unittest.TestCase):
 
 
 class AcceptanceTests(unittest.TestCase):
-    def test_owner_consent_requirement_is_detected(self):
-        self.assertTrue(automation.owner_gate({
-            "body": "Merge requires separate explicit approval naming the integration PR."
-        }))
-        self.assertFalse(automation.owner_gate({
-            "body": "Document the existing moderation approval process."
-        }))
+    def test_merge_requires_live_gates_without_owner_prompt(self):
+        args = SimpleNamespace(pr=7, base="frontend", issue=11, commit="c" * 40)
+        pr = dict(state="OPEN", headRefOid=args.commit, baseRefName=args.base, baseRefOid="a" * 40,
+                  isCrossRepository=False, statusCheckRollup=[dict(__typename="CheckRun", name="verify",
+                  status="COMPLETED", conclusion="SUCCESS")])
+        with (patch.object(automation, "pr_view", return_value=pr),
+              patch.object(automation.delivery, "fetch_base", return_value=pr["baseRefOid"]),
+              patch.object(automation, "commit_ancestor", return_value=True),
+              patch.object(automation.delivery, "require_owner_confirmation") as ask):
+            automation.gate_automatic_merge(args)
+            ask.assert_not_called()
+            for field, value in [("reviewDecision", "REVIEW_REQUIRED"), ("reviewDecision", "CHANGES_REQUESTED"),
+                                 ("headRefOid", "b"*40), ("baseRefOid", "f"*40), ("isCrossRepository", True),
+                                 ("state", "CLOSED"), ("statusCheckRollup", [])]:
+                with self.subTest(field=field), patch.dict(pr, {field: value}), self.assertRaises(automation.Blocked):
+                    automation.gate_automatic_merge(args)
 
     def test_verify_job_must_succeed_on_same_repository_pr(self):
         pr = {
@@ -104,6 +114,16 @@ class AcceptanceTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(automation.Blocked, "approved head changed"):
             automation.require_pr(pr, approval["pr"], approval["branch"], approval["base"], approval["head"])
+
+
+REVIEW_ISSUE = {"title": "[TEST-01] Update layout", "body": "## Acceptance criteria\n- Retain the title"}
+
+
+def passing_review(prompt):
+    template = json.loads(prompt.split("placeholders.\n")[1].split("\n")[0])
+    template["coverage"] = dict.fromkeys(template["coverage"], "Inspected fixture title")
+    template["checks"] = [{"command": "inspect title", "result": "matches"}]
+    return json.dumps(template)
 
 
 class IntegrationTests(unittest.TestCase):
@@ -137,7 +157,9 @@ class IntegrationTests(unittest.TestCase):
             spec = automation.integration_identity(job)
             snapshots = []
 
-            def review(path, prompt, log_file):
+            def review(path, prompt, job, stage, **options):
+                if not options.get("writing"):
+                    return passing_review(prompt)
                 self.assertIn("one writing builder", prompt)
                 (path / "contract.txt").write_text("frontend and backend contract\n")
                 evidence = path / spec["evidence"]
@@ -152,13 +174,15 @@ class IntegrationTests(unittest.TestCase):
             with (
                 patch.object(automation.delivery, "APP_REPO", root),
                 patch.object(automation, "local_state", return_value=root / ".git"),
+                patch.object(automation.delivery, "issue_data", return_value=REVIEW_ISSUE),
+                patch.object(automation.delivery, "project_item", return_value={"integration branch": "frontend"}),
                 patch.object(automation, "launch_agent", side_effect=review) as model,
             ):
                 with self.assertRaises(InterruptedError):
                     automation.prepare_integration(job, spec, root, save)
                 self.assertTrue(snapshots[-1]["accepted_tree"])
                 head = automation.prepare_integration(job, spec, root, lambda: None)
-                model.assert_called_once()
+                self.assertEqual(model.call_count, 5)  # one writer and four independent reviewers, even on resume
             self.assertEqual(command(root, "show", "-s", "--format=%P", head).split(), [base, source])
             self.assertEqual(command(root, "status", "--short"), "")
             self.assertEqual((root / "contract.txt").read_text(), "frontend and backend contract\n")
@@ -197,6 +221,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(automation.Waiting):
             automation.require_green(pr)
 
+@patch.dict(os.environ, {"PHOTOGRAPHY_DISCORD_MODE": "all"})
 class DiscordBotTests(unittest.TestCase):
     channel = "123456789012345678"
     guild = "123456789012345680"
@@ -690,8 +715,8 @@ class CIRecoveryRoutingTests(unittest.TestCase):
     def test_ticket_repair_delegates_to_the_specialist_before_building(self):
         attestation = {"paths": ["apps/web"], "evidence": "docs/acceptance.md"}
         repair = {"head": self.workflow["headSha"], "url": self.workflow["url"], "steps": ["verify: Verify"]}
-        self.assertIn("ci-recovery-reviewer", automation.repair_prompt(self.job, attestation, repair))
-        self.assertIn("ci-recovery-reviewer", automation.job_prompt({**self.job, "ticket": "DEP-140"}, {}))
+        self.assertIn("platform-architect using photo-ci-recovery", automation.repair_prompt(self.job, attestation, repair))
+        self.assertIn("platform-architect using photo-ci-recovery", automation.job_prompt({**self.job, "ticket": "DEP-140"}, {}))
 
 
 
@@ -825,11 +850,15 @@ class BaseAdvanceADRScopeTests(unittest.TestCase):
             spec = {**self.spec(), "head": previous, "source_head": target, "pr": 117, "original_evidence": original}
             job = {"ticket": "SEO-01", "issue": 36, "base": "frontend"}
 
-            def review_without_scope(path, prompt, log_file):
+            def review_without_scope(path, prompt, job, stage, **options):
+                if not options.get("writing"):
+                    return passing_review(prompt)
                 self.assertIn("BASE_ADVANCE_ADR_REVIEW", prompt)
                 self.write_candidate(path, spec)
 
-            def review_with_scope(path, prompt, log_file):
+            def review_with_scope(path, prompt, job, stage, **options):
+                if not options.get("writing"):
+                    return passing_review(prompt)
                 self.assertTrue((path / self.adr).is_file())
                 self.assertTrue((path / self.receipt).is_file())
                 self.write_candidate(path, spec, approved_paths=[self.adr, self.index])
@@ -837,6 +866,8 @@ class BaseAdvanceADRScopeTests(unittest.TestCase):
             with (
                 patch.object(automation.delivery, "APP_REPO", root),
                 patch.object(automation, "local_state", return_value=root / ".git"),
+                patch.object(automation.delivery, "issue_data", return_value=REVIEW_ISSUE),
+                patch.object(automation.delivery, "project_item", return_value={"integration branch": "frontend"}),
                 patch.object(automation, "launch_agent", side_effect=review_without_scope) as model,
             ):
                 with self.assertRaisesRegex(automation.Blocked, "explicitly approve"):
@@ -846,7 +877,7 @@ class BaseAdvanceADRScopeTests(unittest.TestCase):
                 self.assertNotIn("accepted_tree", spec)
                 model.side_effect = review_with_scope
                 candidate = automation.prepare_integration(job, spec, root, lambda: None)
-                self.assertEqual(model.call_count, 2)
+                self.assertEqual(model.call_count, 6)  # two writer attempts plus four independent reviewers
             self.assertEqual(command(root, "show", "-s", "--format=%P", candidate).split(), [previous, target])
             self.assertEqual(command(root, "show", f"{candidate}:{self.adr}"), "# 0051. Search metadata")
             self.assertEqual(command(root, "status", "--short"), "")

@@ -7,9 +7,9 @@ The setup is deliberately separate from the application repository. Install it u
 ## What this repository provides
 
 - A primary orchestrator that owns ticket selection, delegation, acceptance, and publication.
-- Ten narrowly scoped subagents for architecture, implementation, CI recovery, review, post-merge verification, repository orientation, and runtime cleanup.
-- Ten reusable skills covering ticket intake, ADR decisions, privacy, browser evidence, platform engineering, integration readiness, acceptance, delivery, evaluation, and runtime cleanup.
-- A guarded ticket-delivery helper that owns commits, non-force pushes, draft pull requests, immutable evidence, amendments, review transitions, and explicitly approved completion.
+- Seven narrowly scoped subagents for architecture, implementation, CI recovery, evidence review, QA, privacy and manual runtime cleanup.
+- Sixteen reusable skills covering ticket intake, ADR decisions, privacy, browser evidence, platform engineering, integration readiness, acceptance, delivery, evaluation, and runtime cleanup.
+- A guarded ticket-delivery helper that owns commits, non-force pushes, draft pull requests, immutable evidence, amendments, review transitions, and verified automatic completion.
 - A deterministic runtime supervisor that detects narrowly proven lingering verifier processes without granting an LLM broad process-control authority.
 - A dedicated launcher that binds OpenCode to the correct configuration and application checkout.
 - Structural validation, static skill evaluation, and regression tests for the delivery helper.
@@ -25,20 +25,22 @@ If an integration PR already covers the same lane change, the runner waits for t
 PR, keeps working on independent tickets, and rechecks the dependency when the
 lanes advance or the existing PR closes.
 It files reviewed follow-ups and revisits a closed issue through a linked repair when a
-confirmed regression warrants it. The existing Discord bot posts major milestones to
+confirmed regression warrants it. The Discord bot posts verified merges to
 `#photography-automation`.
 
 PR #112 has a specific automated approval for the reviewed head
 `92365db0358d4684ab84968e6cc5ba1df93635c3`. The runner checks the exact tree, both
 parents, published evidence, hosted checks, and dependency ancestry before completing it.
-Any other issue with an explicit owner completion requirement retains that gate.
+Scheduled merges require no additional owner confirmation. GitHub reviews,
+hosted checks and branch protections still apply. The scheduler verifies the
+exact second parent and base ancestry before queuing the merge notification.
 
 ### Enable the runner
 
 Check out `full-automation` in `/home/rohit/orchestrator-setup` and follow the
 [installation instructions](#installation) to refresh the local wrapper, helper,
 and OpenCode configuration. The runner uses the existing authenticated Project
-owner account, OpenCode V1 agent configuration, and application test environment.
+owner account, OpenCode 2 CLI, and application test environment.
 Use a recent GitHub CLI with Projects support. If Node is installed in a
 version manager, put its bin directory on `PATH` in the optional
 `automation.env` file next to the installed `opencode.json`.
@@ -66,14 +68,14 @@ systemctl --user start --no-block photography-automation.service
 
 `plan` inspects GitHub and fetches the integration refs without launching OpenCode or
 writing to GitHub. Starting the service enables GitHub mutations for the configured
-application and sends progress to the configured Discord channel.
+application and sends verified merge notifications to the configured Discord channel.
 
 The timer runs every 15 minutes while the user manager is active. For an always-on
 runner, enable the user manager at boot through the host's normal login configuration.
 Use `journalctl --user -u photography-automation.service -f` to inspect work in progress.
 The scheduler queues Discord messages locally when delivery fails. The existing runtime
 supervisor monitors the OpenCode session and its verifier children. The service reports
-its own failures through the same Discord bot.
+its own failures in the journal and optionally through the bot.
 
 After publishing a draft, the runner polls the hosted checks before opening the final
 acceptance session. It retries the application's failed workflow once for the exact
@@ -84,7 +86,7 @@ reviewed fix as a new commit on the same draft, preserves the original evidence,
 and repeats hosted checks and final acceptance at the new head. The runner parks
 a ticket that still fails after two reviewed repair rounds.
 
-The CI recovery reviewer diagnoses repeatable failures before the orchestrator
+The architect uses `photo-ci-recovery` to diagnose repeatable failures before the orchestrator
 assigns a builder. Failed toolchain and install steps raise a preflight alert.
 For a failed audit, the runner compares high and critical findings from the
 exact PR and current lane commits using isolated lockfile-only audits. A
@@ -100,7 +102,7 @@ lane lockfile. This report does not hold application merges.
 The scheduler refreshes parked PR watches from the current guarded attestation
 and GitHub head. It prioritizes green PRs with exact `In Review` acceptance at
 the start of a tick, checks the live lane tip immediately before the merge, and
-posts the remaining merge gate to Discord. If a published ticket lacks the current lane tip, the scheduler reviews a
+logs the remaining merge gate. If a published ticket lacks the current lane tip, the scheduler reviews a
 normal two-parent merge in an isolated worktree. It preserves the ticket's
 published history and original evidence, adds a new base-advance receipt, and
 fast-forwards the existing draft to the reviewed candidate. Hosted CI and
@@ -128,13 +130,55 @@ Once a blocked issue's evidence or worktree is repaired, clear a parked issue wi
 without stopping the timer or current worker. The scheduler takes it at a safe
 boundary once the normal queue and dependency checks allow it.
 
-The evidence reviewer checks the final receipt and follow-up schema after the
-builder reconciles the architecture, privacy, and QA findings. Base advances
-require a fresh review receipt for the current attempt and preserve the original
-evidence before staging. OpenCode runs without a ticket runtime limit. The runner
-reports long-running reviews to Discord every five minutes while the process
-remains live. The final gate receives authenticated PR, branch, issue, and
-Project evidence from the scheduler.
+### Reviews and execution limits
+
+Scheduled sessions use the checkout's role prompts and skills, a private
+standalone profile and no `--auto`. The frontend lane and UX tickets use the
+frontend builder. Other tickets use the backend builder. The architect handles
+planning and CI diagnosis. Only the assigned builder can edit. The orchestrator
+can attest the selected ticket. Python owns publication. Cleanup is interactive.
+
+Every change requires QA and evidence review. Issue text, changed paths and
+diffs determine additional architecture and privacy reviews. Repairs, integrations
+and base advances require both. The scheduler launches each reviewer separately.
+It checks identity, attempt, candidate digest, command results, coverage of each
+criterion and unresolved findings. The evidence reviewer sees prior reports.
+After CI the scheduler commissions fresh acceptance for the published SHA and
+rechecks requirements before merging. Put acceptance criteria under an
+`## Acceptance criteria` heading. Missing or malformed evidence blocks delivery.
+
+Private reviews, feedback, session logs and daily metrics stay under
+`photography-automation/` in the application's common Git directory. npm scripts
+execute as the runner user. Use a dedicated runner and trusted scripts. Review
+`VERIFY` in `bin/automation_policy.py` before adding verification commands.
+
+Heartbeats run every five minutes without a fixed ticket deadline. Thirty
+minutes without a completed tool call or three matching tool failures trigger
+a journal alert. Inspect the phase and supervisor before recovery. No additional
+process signals are authorized.
+
+### Notifications and metrics
+
+The default `PHOTOGRAPHY_DISCORD_MODE=merges` queues one message per verified
+PR and merge SHA with links to the PR and merge. Discord outages leave it
+queued for retry with the same nonce. Explicit connection tests can also send.
+Use `PHOTOGRAPHY_DISCORD_MODE=summary` in `automation.env` for stall alerts,
+service failures and the previous UTC day's summary at the first daily run.
+Use `all` for additional progress messages.
+
+```bash
+bin/photography-automation metrics
+bin/photography-automation metrics --date 2026-12-15
+```
+
+Metrics report session time, delegated calls and reported durations, available
+token counts, first observed verification outcomes, CI waiting, repair attempts,
+review findings and exact duplicates, merged tickets, manual retries and linked
+regressions. Durations for nested work may overlap. The CLI may omit child usage.
+A manual retry counts as an intervention. Reopened issues are a proxy for
+escaped regressions. Use these observations to evaluate reasoning changes.
+Normal runs use high effort. The orchestrator requests maximum effort on
+integrations, base advances and repairs.
 
 ### Follow-up evidence
 
@@ -172,14 +216,17 @@ orchestrator-setup/
 │   ├── backend-builder.md
 │   ├── frontend-builder.md
 │   ├── platform-architect.md
-│   ├── post-merge-coordinator.md
-│   ├── ci-recovery-reviewer.md
 │   ├── delivery-evidence-reviewer.md
 │   ├── privacy-security-reviewer.md
 │   ├── qa-accessibility-reviewer.md
-│   ├── repo-scout.md
 │   └── runtime-cleanup-coordinator.md
 ├── skills/
+│   ├── photo-repository-orientation/
+│   ├── photo-ci-recovery/
+│   ├── photo-change-risk/
+│   ├── photo-verification-harness/
+│   ├── photo-base-advance/
+│   ├── photo-frontend-design/
 │   ├── photo-acceptance-gate/
 │   ├── photo-adr-contract/
 │   ├── photo-browser-evidence/
@@ -191,11 +238,17 @@ orchestrator-setup/
 │   ├── photo-ticket-delivery/
 │   └── photo-ticket-intake/
 ├── bin/
+│   ├── automation_metrics.py
+│   ├── automation_policy.py
+│   ├── photography-automation
 │   ├── opencode-photography-app
 │   ├── photography-orchestrator-doctor
 │   ├── photography-runtime-supervisor
 │   └── photography-ticket-delivery
 └── tests/
+    ├── check_opencode_profile.py
+    ├── test_automation_policy.py
+    ├── test_photography_automation.py
     ├── test_photography_runtime_supervisor.py
     └── test_photography_ticket_delivery.py
 ```
@@ -241,6 +294,11 @@ orchestrator_source=/home/rohit/orchestrator-setup
 orchestrator_config=/home/rohit/.config/opencode/photography-portfolio-platform-app
 
 install -d -m 700 "${orchestrator_config}"
+# Retain the previous roster outside the active agents directory on upgrades.
+if [ -d "${orchestrator_config}/agents" ]; then
+  backup="$(mktemp -d "${orchestrator_config}/previous-roster.XXXXXXXX")"
+  mv "${orchestrator_config}/agents" "${backup}/agents"
+fi
 rsync -a "${orchestrator_source}/agents" "${orchestrator_config}/"
 rsync -a "${orchestrator_source}/skills" "${orchestrator_config}/"
 install -m 0644 "${orchestrator_source}/AGENTS.md" "${orchestrator_config}/AGENTS.md"
@@ -301,16 +359,13 @@ OpenCode permits one level of delegation. The primary orchestrator can delegate 
 
 | Agent | Mode | Model | Reasoning | Responsibility | Writes? |
 | --- | --- | --- | --- | --- | --- |
-| `orchestrator` | Primary | `opencode-go/deepseek-v4.1-flash` | `max` | Ticket selection, decisions, delegation, acceptance, publication | Only guarded orchestration actions |
+| `orchestrator` | Primary | `opencode-go/deepseek-v4.1-flash` | `high` | Ticket selection, decisions, delegation, acceptance, publication | Only guarded orchestration actions |
 | `platform-architect` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Architecture, boundaries, ADR and contract analysis | No |
 | `backend-builder` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Backend, data, media, platform implementation | Yes, sole writer when assigned |
 | `frontend-builder` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Web, UI, accessibility, SEO, Globe and lightbox implementation | Yes, sole writer when assigned |
 | `privacy-security-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Privacy, authorization, protected media and metadata review | No |
 | `qa-accessibility-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Acceptance, regression and accessibility review | No |
-| `repo-scout` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only repository orientation and evidence discovery | No |
 | `delivery-evidence-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Checks claims and unresolved findings before publication | No repository writes |
-| `ci-recovery-reviewer` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Diagnoses hosted failures and plans scoped recovery | No repository writes |
-| `post-merge-coordinator` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only completion verification and next-ticket prompt | No |
 | `runtime-cleanup-coordinator` | Subagent | `opencode-go/deepseek-v4.1-flash` | `high` | Read-only inventory and explicitly approved exact cleanup | No repository writes |
 
 Exactly one builder owns all writes in a ticket worktree. Architects and reviewers remain independent and read-only. Accepted findings return to the same builder for correction.
@@ -319,6 +374,12 @@ Exactly one builder owns all writes in a ticket worktree. Architects and reviewe
 
 | Skill | Purpose |
 | --- | --- |
+| `photo-repository-orientation` | Map paths and conventions on demand. |
+| `photo-ci-recovery` | Diagnose hosted failures and plan scoped repairs with the architect. |
+| `photo-change-risk` | Choose independent reviewers from the issue and the actual diff. |
+| `photo-verification-harness` | Verify resource ownership, deadlines and teardown. |
+| `photo-base-advance` | Reconcile stale drafts and preserve evidence. |
+| `photo-frontend-design` | Review responsive, accessible photography layouts. |
 | `photo-ticket-intake` | Capture authoritative issue, Project, milestone, lane and dependency state before work |
 | `photo-integration-readiness` | Prove base, branch, PR and dependency ancestry without rewriting history |
 | `photo-adr-contract` | Surface and record material owner decisions before implementation |
@@ -347,12 +408,13 @@ Todo
   -> guarded commit, non-force push and draft PR
   -> exact-head acceptance: PASS
   -> In Review
-  -> interactive owner confirmation and exact-head normal merge
+  -> automatic normal merge of the accepted head and Discord notification
   -> guarded evidence update, issue closure and Project Done
-  -> next-ticket prompt only
+  -> Python selects the next eligible ticket
 ```
 
-The orchestrator stops at the draft-PR `In Review` boundary. The owner completes the exact ticket, PR, and accepted SHA from a separate interactive terminal.
+The scheduler owns these transitions on unattended runs. Manual helper commands
+below are for interactive operation outside an active scheduled run.
 
 ## Guarded ticket delivery
 
@@ -409,21 +471,8 @@ photography-ticket-delivery mark-review \
   --verdict PASS
 ```
 
-From the retained ticket worktree in a separate interactive terminal, the
-owner runs:
-
-```bash
-photography-ticket-delivery complete \
-  --issue <number> \
-  --ticket <TICKET-ID> \
-  --base <main|frontend|backend> \
-  --pr <pull-request-number> \
-  --commit <accepted-40-character-sha>
-```
-
-The helper prompts for confirmation, verifies a normal merge of the accepted
-SHA, updates the evidence and Project, and closes the issue. Rerun the same
-command to resume interrupted completion.
+The automatic path needs no terminal confirmation. The interactive `complete`
+command remains a separate manual fallback outside the scheduled workflow.
 
 The helper rejects mismatched repositories, unexpected remotes, dirty or pre-staged snapshots, divergent branches, escaping symlinks, hooks, custom push options, ambiguous PRs, changed evidence, unapproved deletions and renames, and invalid Project transitions.
 
@@ -483,8 +532,8 @@ Global prune, broad process kills, Compose `down`, filesystem deletion, Git clea
 | Commit, non-force push, draft PR and evidence | Guarded delivery helper only |
 | Post-publication amendment | Guarded helper after exact-head PASS |
 | Move ticket to In Review | Guarded helper after exact-head PASS |
-| Mark PR ready and merge | Interactive owner completion at the accepted SHA |
-| Close issue and mark Project Done | Interactive owner completion after the verified merge |
+| Mark PR ready and merge | Scheduler after verified acceptance and hosted checks |
+| Close issue and mark Project Done | Guarded helper after verified merge |
 | Force-push, rebase or rewrite history | Denied |
 | Delete branch, worktree, evidence or retained resources | Denied unless a separate exact cleanup authority exists |
 | Direct GitHub REST, GraphQL or `gh api` | Denied |
@@ -517,6 +566,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile \
   bin/photography-ticket-delivery \
   bin/photography-runtime-supervisor
 node --check bin/photography-orchestrator-doctor
+bin/photography-orchestrator-doctor validate --source
+bin/photography-orchestrator-doctor evaluate --source
+# Optional OpenCode 2 check against a loopback model
+python3 -B tests/check_opencode_profile.py
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 git diff --check
 ```

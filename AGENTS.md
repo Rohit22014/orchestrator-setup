@@ -16,14 +16,14 @@ This file is intentionally outside the Git repository. It governs OpenCode sessi
 - Keep sharing disabled. The dedicated wrapper prompts on `ask` permissions
   by default. The owner can opt into automatic approval with `--auto`.
 
-## Issue-driven delivery
+## Interactive delivery
 
 1. Maintain the complete dependency graph through `LAUNCH-01`.
 2. Load `photo-ticket-intake` and revalidate the selected ticket through authenticated, read-only GitHub access.
 3. Load `photo-integration-readiness` and prove the required integration branch contains every accepted dependency.
 4. Select exactly one dependency-ready ticket for implementation.
 5. Confirm its authoritative outcome, scope, acceptance criteria, milestone, lane, estimate, and dependencies.
-6. Delegate repository orientation and architecture analysis in parallel when useful.
+6. Load photo-repository-orientation and photo-change-risk. Delegate architecture analysis when appropriate.
 7. Select independent architecture, privacy/security, and QA/accessibility reviews from an explicit domain matrix.
 8. Load `photo-platform-engineering` for production work and pass only the applicable reference constraints into the brief.
 9. Produce a decision-complete brief before writing.
@@ -40,21 +40,30 @@ This file is intentionally outside the Git repository. It governs OpenCode sessi
     `PASS`; preserve the original publication and evidence history.
 17. Only an exact-head `PASS` lets the helper move Todo or In Progress to
     `In Review`. Report the handoff and stop before selecting another ticket.
-18. Give the owner the exact completion command from the delivery skill.
-    After the owner runs it in their terminal, delegate read-only verification
-    and next-ticket prompt creation to `post-merge-coordinator`.
+18. Keep the worktree and branch available. The scheduler verifies the merge
+    and selects the next eligible ticket.
 
 Run only one writing agent in a worktree. Separate frontend and backend writers require separate worktrees created from this implementation repository after an approved baseline commit and settled shared contracts.
 
 ## Scheduled delivery
 
-`photography-automation` is an optional owner-enabled scheduler outside OpenCode.
-It selects and resumes one ticket at a time. It uses guarded delivery state
-to complete reviewed tickets and verifies the exact PR head, hosted checks,
-and a normal merge. It owns cross-lane integration Git operations, issue
-creation, and regression follow-up transitions. An OpenCode session continues
-to use the normal builder, review, and publication permissions, stops after one
-handoff, and returns control to the scheduler.
+These instructions take precedence over interactive steps during scheduled work.
+The scheduler supplies authenticated issue and Project data and dependency checks.
+Use those facts in place of direct GitHub commands. Load photo-repository-orientation
+and photo-change-risk. The orchestrator delegates writes to the only enabled
+builder and may ask the architect for planning or CI diagnosis. For new work
+stop after local attestation. For repairs and integrations stop after producing
+the verification receipt. Do not invent independent review results.
+
+Python commissions read-only reviews of the frozen candidate. Reviewers use
+the supplied facts and local evidence and return their own structured verdict.
+They never delegate, edit, publish, run test scripts or call GitHub. Python
+rechecks the candidate and owns publication, hosted verification, the final
+acceptance session, transition to In Review, normal merge and completion.
+Scheduled merges need no additional owner confirmation. Required GitHub
+reviews, CI, branch protections and exact commit checks remain mandatory.
+After verifying the normal merge, Python queues a Discord notification and
+verifies the evidence, issue closure and Project Done before selecting more work.
 
 For a scheduled lane synchronization, the scheduler starts and finishes the Git
 merge. The assigned builder may edit conflicts and write acceptance evidence
@@ -62,9 +71,9 @@ inside that integration worktree. Independent reviewers verify both lane
 histories and the relevant acceptance checks. The scheduler alone stages the
 reviewed overlay, creates the exact two-parent commit, and completes the PR.
 
-Existing issue-specific consent gates require exact authorization. PR #112
-has the recorded exception for its pinned, reviewed head. The scheduler still
-requires GitHub review or checks when the repository requires them.
+The scheduler checks the pinned historical integration against its recorded
+commit and parents. Merge authorization grants no cleanup, deployment, major
+upgrade, privacy-policy or architecture decision authority.
 
 ## Runtime cleanup boundaries
 
@@ -99,14 +108,11 @@ requires GitHub review or checks when the repository requires them.
 - GitHub access uses high-level `gh` commands only. `gh api`, direct REST, and
   direct GraphQL are prohibited. The guarded helper also uses only high-level
   GitHub CLI commands.
-- Direct GitHub mutations are reserved for the owner's terminal. Any cross-lane
-  integration outside the ticket helper must be handled there.
+- Direct GitHub changes belong to the guarded Python scheduler and delivery
+  helper, or the interactive owner. OpenCode never runs the scheduler.
 - Builders and reviewers never commit, push, create PRs, comment, or update
   Project fields. They return implementation and evidence to the orchestrator.
-- The owner runs the delivery helper's interactive `complete` command for the
-  named issue, ticket, base, PR, and accepted SHA. The helper verifies the
-  exact-head normal merge before closing the issue and moving it to Done.
-  Keep the retained ticket branch and worktree available for verification.
+- Automatic completion uses the scheduler and retains the exact branch and worktree.
 - Never configure or use the planning repository's remote here.
 - Never discard user changes with reset, clean, checkout, or restore.
 - Preserve unrelated or pre-existing worktree changes.
@@ -140,22 +146,27 @@ requires GitHub review or checks when the repository requires them.
 - Public routes have canonical metadata; private and internal routes are not indexable.
 - Tests cover public-data projection and authorization boundaries.
 - Migrations, generated contracts, observability, runbooks, and rollback notes stay current.
-- Production engineering briefs load only the relevant workspace/CI, Fastify contract, PostGIS migration, media-worker, or observability/performance reference.
+- Production engineering briefs load only the relevant workspace/CI, Fastify contract, PostGIS migration, media-worker, observability, frontend performance or release readiness reference.
 - A ticket is not complete until its acceptance criteria are traceable to evidence.
 
 ## Local skill routing
 
-- `photo-ticket-intake`: orchestrator and scout at the start of every ticket.
+- `photo-repository-orientation` — Map paths and conventions on demand.
+- `photo-ci-recovery` — Diagnose hosted failures and plan scoped repairs with the architect.
+- `photo-change-risk` — Choose independent reviewers from the issue and the actual diff.
+- `photo-verification-harness` — Verify resource ownership, deadlines and teardown.
+- `photo-base-advance` — Reconcile stale drafts and preserve evidence.
+- `photo-frontend-design` — Review responsive, accessible photography layouts.
+
+- `photo-ticket-intake`: orchestrator at the start of every ticket.
 - `photo-adr-contract`: architect and relevant builder before material architecture or contract changes.
 - `photo-privacy-review`: privacy reviewer and relevant builder for protected-data flows.
 - `photo-browser-evidence`: frontend builder for browser evidence; QA reviewer inspects the resulting evidence.
 - `photo-acceptance-gate`: orchestrator, builder, and QA reviewer before
   publication and again against the exact published SHA.
-- `photo-ticket-delivery`: orchestrator for publication after
-  `READY_TO_PUBLISH` and exact-head `PASS`; the owner runs interactive
-  `complete` from the retained worktree.
+- `photo-ticket-delivery` covers local attestation and guarded publication.
 - `photo-platform-engineering`: architect, builders, and reviewers for production engineering; load only applicable references.
-- `photo-integration-readiness`: orchestrator and scout before dependent work and publication.
+- `photo-integration-readiness`: orchestrator before dependent work and publication.
 - `photo-orchestrator-evaluation`: orchestrator after local setup or OpenCode changes.
 - `photo-runtime-cleanup`: runtime cleanup coordinator for inventory, hung-run recovery, and explicitly approved ticket-owned cleanup.
 

@@ -726,8 +726,8 @@ def command_doctor(_: argparse.Namespace) -> None:
         "evidence comment, In Review"
     )
     print("Guarded post-publication amendments: append-only exact-head evidence chain")
-    print("Approval-gated through complete: merged evidence, issue closure, Done")
-    print("Never performed: merge, force-push, remote changes, branch/file deletion")
+    print("Scheduled completion verifies merge ancestry, queues Discord and reconciles the issue and Project")
+    print("Never performed: force-push, remote changes, branch/file deletion")
 
 
 def prs_for_branch(branch: str) -> list[dict[str, Any]]:
@@ -1643,7 +1643,7 @@ def create_or_update_evidence_comment(
     return confirmed
 
 
-def command_publish(args: argparse.Namespace) -> None:
+def command_publish(args: argparse.Namespace, *, expected_state=None, validate_review=None) -> None:
     with delivery_lock():
         ensure_app_repo()
         ensure_origin()
@@ -1652,6 +1652,8 @@ def command_publish(args: argparse.Namespace) -> None:
         reject_active_git_hooks()
         validate_worktree_followups(args.ticket)
         state_data = load_state(args.ticket)
+        if expected_state is not None and expected_state != state_data:
+            fail("Publication attestation changed during independent review")
         if state_data.get("pending_base_advance"):
             fail("A guarded base advance is pending")
         if state_data.get("pending_ci_repair"):
@@ -1707,6 +1709,8 @@ def command_publish(args: argparse.Namespace) -> None:
             args.base,
             allowed_statuses={"Todo", "In Progress"},
         )
+        if validate_review is not None:
+            state_data["local_review_key"] = validate_review(issue)
         branch = validate_branch(args.ticket)
         if branch != state_data["branch"]:
             fail("Current branch differs from the attested branch")
@@ -2009,6 +2013,8 @@ def command_amend(args: argparse.Namespace, *, automated_ci_repair: bool = False
             }
             if receipt:
                 record["ci_repair_evidence"] = receipt
+                if repair.get("review"):
+                    record["review_key"] = repair["review"]
             state_data.setdefault("amendments", []).append(record)
             state_data.update(
                 {
@@ -2081,7 +2087,7 @@ def ci_repair_snapshot(state_data: dict[str, Any], receipt: str, run_url: str):
     return snapshot
 
 
-def publish_ci_repair(args: argparse.Namespace, previous: str, run_url: str) -> None:
+def publish_ci_repair(args: argparse.Namespace, previous: str, run_url: str, *, review_snapshot=None) -> None:
     """Publish a reviewed repair from the trusted scheduler and resume its evidence write."""
     if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION"):
         fail("Only the scheduler can publish an automated CI repair")
@@ -2127,9 +2133,16 @@ def publish_ci_repair(args: argparse.Namespace, previous: str, run_url: str) -> 
                 "evidence": receipt,
                 "run_url": run_url,
             }
+            if review_snapshot is not None:
+                repair["review"] = review_snapshot(snapshot)
             state_data["pending_ci_repair"] = repair
             state_data["phase"] = "PUBLISHED_AWAITING_FINAL_GATE"
             save_state(args.ticket, state_data)
+        elif review_snapshot is not None:
+            current_review = review_snapshot(repair["snapshot"])
+            if repair.get("review") not in (None, current_review):
+                fail("The pending repair review changed")
+            repair["review"] = current_review
         if (repair["original_head"], repair["evidence"], repair["run_url"]) != (previous, receipt, run_url):
             fail("A different CI repair is already awaiting publication")
         head = output(["git", "rev-parse", "HEAD"])
@@ -2293,6 +2306,7 @@ def publish_base_advance(args: argparse.Namespace, candidate: str) -> None:
                 "previous_base_commit": operation["previous_base"],
                 "base_commit": target,
                 "base_advance_evidence": receipt,
+                "review_key": operation["review"].get("review_key"),
                 "amended_at": utc_now(),
             })
             state.update({
@@ -2383,11 +2397,13 @@ def command_mark_review(args: argparse.Namespace) -> None:
                 "project_status": "In Review",
             }
         )
+        if getattr(args, "review_key", None):
+            state_data["final_review_key"] = args.review_key
         save_state(args.ticket, state_data)
         print(f"{args.ticket}: IN_REVIEW")
         print(f"Commit: {args.commit}")
         print(f"Draft PR: {state_data['pull_request_url']}")
-        print("Issue remains open; merge and closure remain approval-gated.")
+        print("Issue remains open until the scheduler verifies the merge.")
 
 
 def exact_merged_pull_request(
@@ -2545,7 +2561,7 @@ def merge_accepted_pull_request(
     run(["gh", "pr", "merge", *target, "--merge", "--match-head-commit", args.commit])
 
 
-def command_complete(args: argparse.Namespace, *, authorize_automatic=None) -> None:
+def command_complete(args: argparse.Namespace, *, authorize_automatic=None, on_verified_merge=None) -> None:
     if os.environ.get("PHOTOGRAPHY_OPENCODE_SESSION") or (
         authorize_automatic is None and not sys.stdin.isatty()
     ):
@@ -2599,6 +2615,8 @@ def command_complete(args: argparse.Namespace, *, authorize_automatic=None) -> N
             or not is_ancestor(merge_commit, base_commit)
         ):
             fail("Base does not contain a normal merge of the exact accepted commit")
+        if on_verified_merge is not None:
+            on_verified_merge(merge_commit)
         comment = complete_evidence_comment(state_data, commit, pr)
 
         if item.get("status") == "In Review":

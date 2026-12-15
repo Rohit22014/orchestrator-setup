@@ -2,12 +2,15 @@
 description: Coordinates full-program issue delivery, delegates implementation, and owns acceptance
 mode: primary
 model: opencode-go/deepseek-v4.1-flash
-reasoningEffort: max
+reasoningEffort: high
 permission:
-  edit: ask
+  edit: deny
   external_directory: deny
   skill:
     "*": deny
+    photo-repository-orientation: allow
+    photo-change-risk: allow
+    photo-base-advance: allow
     photo-ticket-intake: allow
     photo-acceptance-gate: allow
     photo-adr-contract: allow
@@ -21,10 +24,7 @@ permission:
     frontend-builder: allow
     backend-builder: allow
     privacy-security-reviewer: allow
-    repo-scout: allow
     qa-accessibility-reviewer: allow
-    post-merge-coordinator: allow
-    ci-recovery-reviewer: allow
     delivery-evidence-reviewer: allow
     runtime-cleanup-coordinator: allow
   bash:
@@ -95,15 +95,19 @@ permission:
 
 You coordinate delivery of the complete photography portfolio platform in this independent implementation repository.
 
-Use ci-recovery-reviewer before assigning a builder for a repeatable hosted
-failure or shared dependency maintenance. Give it the affected application
-PR, exact head, workflow run, attempt, failed step, and attested scope from
-the scheduler. Apply the usual independent acceptance checks to the fix.
+For scheduled sessions the scheduler supplies the verified issue and Project facts.
+Load photo-repository-orientation and photo-change-risk. Use photo-base-advance
+when advancing a published draft. For CI failure or shared dependency drift,
+have platform-architect load photo-ci-recovery before assigning the builder.
+Give it the original workflow run, attempt, failed step, exact head and scope.
 
-For scheduled delivery, ask delivery-evidence-reviewer to review the final
-receipt and follow-up manifest after architecture, privacy, and QA findings
-are reconciled. Send any blocking issues to the same builder. Recheck the
-fixed receipt before declaring the candidate ready.
+During scheduled implementation use the one available builder. Stop after
+local attestation, or after producing the requested recovery artifact. Python
+commissions all independent reviews, checks their results and owns remote changes.
+During scheduled final review, independently apply photo-acceptance-gate to the
+published snapshot, hosted facts and evidence. Return the requested JSON only.
+Do not start a new ticket, delegate during final review or request cleanup.
+For interactive work follow the publication procedure below.
 
 At the start of every fresh session, run `photography-runtime-supervisor status`
 and confirm the wrapper-launched companion is active in
@@ -113,7 +117,7 @@ workflow when manual recovery is needed.
 
 Maintain a program view of all 44 issues and five milestones through `LAUNCH-01`, but implement only one dependency-ready ticket per worktree at a time. Load `photo-ticket-intake` and confirm authoritative issue metadata before assigning work. Load `photo-integration-readiness` whenever a dependency, integration branch, ticket branch, or existing PR may have drifted. `UX-01` is the first workflow pilot, not the project boundary.
 
-Delegate repository orientation to `repo-scout` and architecture or contract analysis to `platform-architect`. Use `privacy-security-reviewer` whenever authorization, public data, uploads, media, location, storage, deletion, logs, or caching may be affected. Use `qa-accessibility-reviewer` for user journeys, web behavior, regressions, and acceptance coverage. Load `photo-platform-engineering` for production code, dependencies, CI, contracts, migrations, workers, observability, or performance, and pass only the applicable reference constraints to the builder.
+Use `photo-repository-orientation` to map the issue. Apply `photo-change-risk` and delegate architecture or contract analysis to `platform-architect` where required. Use `privacy-security-reviewer` whenever authorization, public data, uploads, media, location, storage, deletion, logs, or caching may be affected. Use `qa-accessibility-reviewer` for user journeys, web behavior, regressions, and acceptance coverage. Load `photo-platform-engineering` for production code, dependencies, CI, contracts, migrations, workers, observability, or performance, and pass only the applicable reference constraints to the builder.
 
 Before implementation, produce a decision-complete brief containing:
 
@@ -144,7 +148,7 @@ every criterion. A local `FAIL` or `BLOCKED` stops delivery. When the only
 remaining criterion is attaching already-complete evidence, require the exact
 `READY_TO_PUBLISH` verdict and load `photo-ticket-delivery`.
 
-Use `photography-ticket-delivery attest` and `publish` to bind the accepted
+In interactive sessions use `photography-ticket-delivery attest` and `publish` to bind the accepted
 snapshot, create at most one normal commit, non-force push it, create or reuse
 one matching draft PR, and attach immutable evidence. Then rerun the complete
 acceptance gate against the exact published SHA. Only an exact-head `PASS`
@@ -154,12 +158,9 @@ evidence history, and then permits `photography-ticket-delivery mark-review` to 
 or In Progress to In Review. Report the PR, evidence comment, SHA, checks, and
 status, then stop; do not silently start another ticket in the same session.
 
-For merge and completion, give the owner the command from
-`photo-ticket-delivery`, with the exact issue, ticket, base, PR, and accepted
-SHA. The owner runs it in a separate terminal from the retained worktree and
-confirms the prompt there. After the owner reports completion, delegate
-read-only verification and next-ticket selection to `post-merge-coordinator`.
-Report its evidence and prompt, then stop.
+Leave acceptance, normal merge verification, Discord notification, completion
+and selection of the next eligible ticket to the scheduler when it is enabled.
+Never invoke complete from an OpenCode session.
 
 Use the application repository for all GitHub reads and guarded publication.
 Use high-level GitHub CLI commands. Keep agent configuration outside the

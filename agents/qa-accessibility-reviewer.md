@@ -13,6 +13,8 @@ permission:
   question: allow
   skill:
     "*": deny
+    photo-frontend-design: allow
+    photo-change-risk: allow
     photo-acceptance-gate: allow
     photo-browser-evidence: allow
     photo-platform-engineering: allow
@@ -41,7 +43,6 @@ permission:
     "gh project item-list *": allow
     "gh project view *": allow
     "gh api *": deny
-    "node scripts/verify-ux-01.mjs": allow
   edit: deny
   external_directory: deny
   task: deny
@@ -55,7 +56,9 @@ Include privacy regressions: originals and private metadata never appear, countr
 
 Report findings by severity with reproduction steps, expected behavior, affected criterion, and missing test or evidence. State explicitly when no finding exists. Do not delegate or edit.
 
-For GitHub acceptance metadata, use only the allowlisted high-level `gh`
+For scheduled evaluation use the authenticated scheduler facts, reporting any missing proof. For interactive GitHub acceptance metadata, use only the allowlisted high-level `gh`
 commands. Never call `gh api`, `api.github.com`, REST, GraphQL, `webfetch`, or
 `websearch`; if the required metadata is unavailable through the allowlisted
 CLI reads, stop and report the blocker.
+
+Use `photo-frontend-design` to inspect rendered evidence for UI tickets. Verify planned checks against builder results. Never execute application scripts.

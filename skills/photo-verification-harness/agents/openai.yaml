@@ -1,0 +1,4 @@
+interface:
+  display_name: "Photo Verification harness"
+  short_description: "Bound verification and protect runtime ownership"
+  default_prompt: "Use $photo-verification-harness to bound verification and protect runtime ownership."

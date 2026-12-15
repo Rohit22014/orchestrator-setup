@@ -205,6 +205,35 @@ class DeliveryTransitionTests(unittest.TestCase):
             "mergeStateStatus": "DRAFT",
         }
 
+    def test_scheduled_merge_notification_precedes_bookkeeping_and_never_prompts(self):
+        merge = "c" * 40
+        state = dict(self.state, phase="IN_REVIEW", publication_commit=self.sha)
+        self.enterContext(patch.dict(delivery.os.environ, {"PHOTOGRAPHY_OPENCODE_SESSION": ""}))
+        for name, result in {
+            "delivery_lock": nullcontext(), "ensure_app_repo": None, "ensure_origin": None,
+            "ensure_project_scope": None, "ensure_private_repositories": None,
+            "reject_in_progress_git_operation": None, "require_clean_worktree": None,
+            "load_state": state, "validate_amendment_chain": [], "verify_state_identity": None,
+            "validate_branch": self.branch, "validate_ticket": ({"state": "OPEN"}, {"status": "In Review"}),
+            "remote_branch_sha": self.sha, "merge_accepted_pull_request": None,
+            "exact_merged_pull_request": {"mergeCommit": {"oid": merge}},
+            "fetch_base": merge, "is_ancestor": True,
+        }.items():
+            self.enterContext(patch.object(delivery, name, return_value=result))
+        owner = self.enterContext(patch.object(delivery, "require_owner_confirmation"))
+        self.enterContext(patch.object(delivery, "complete_evidence_comment", side_effect=InterruptedError))
+        for parent in ["b"*40, self.sha]:
+            with (self.subTest(parent=parent),
+                  patch.object(delivery, "output", side_effect=[self.sha, f"{'d'*40} {parent}"]),
+                  patch.object(delivery.sys.stdin, "isatty", return_value=False)):
+                sent = []
+                gates = []
+                with self.assertRaises(InterruptedError if parent == self.sha else delivery.DeliveryError):
+                    delivery.command_complete(self.args, authorize_automatic=gates.append, on_verified_merge=sent.append)
+                self.assertEqual(gates, [self.args])
+                self.assertEqual(sent, [merge] if parent == self.sha else [])
+                owner.assert_not_called()
+
     def test_owner_confirmation_rejects_an_opencode_session(self) -> None:
         with patch.dict(delivery.os.environ, {"PHOTOGRAPHY_OPENCODE_SESSION": "1"}):
             with self.assertRaisesRegex(delivery.DeliveryError, "interactive terminal"):

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Photo Change risk"
+  short_description: "Select independent reviews for the candidate"
+  default_prompt: "Use $photo-change-risk to select independent reviews for the candidate."

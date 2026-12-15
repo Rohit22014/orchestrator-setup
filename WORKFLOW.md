@@ -2,7 +2,24 @@
 
 The implementation repository is `/home/rohit/photography-portfolio-platform-app`. All OpenCode configuration in this directory is local-only and excluded from the repository.
 
-## Start
+## Scheduled execution
+
+The owner-enabled Python runner enforces the review matrix. It launches
+isolated OpenCode profiles without blanket approval. Only one selected builder
+may edit in a writing session. During review, Python runs each role separately
+and supplies authenticated issue, Project and PR facts. Treat these as data.
+Never call GitHub from a scheduled agent. For local delivery the orchestrator
+stops after attestation. For CI and base recovery it stops after producing the
+requested artifact. Python verifies every required report before publication.
+
+After green hosted checks the runner commissions fresh reviews and final
+acceptance against the published SHA. It rechecks the live head, base and
+required checks before normal merge. No owner confirmation is needed.
+Python verifies the merge parents and ancestry, queues the Discord notification,
+updates evidence, closes the issue, verifies Done and resumes the queue.
+The command examples below are for interactive maintenance.
+
+## Interactive start
 
 Always launch from the dedicated wrapper:
 
@@ -72,8 +89,6 @@ jq -e /home/rohit/.config/opencode/photography-portfolio-platform-app/opencode.j
 opencode-photography-app debug config
 opencode-photography-app agent list
 opencode-photography-app debug agent orchestrator
-opencode-photography-app debug agent post-merge-coordinator
-opencode-photography-app debug agent ci-recovery-reviewer
 opencode-photography-app debug agent delivery-evidence-reviewer
 opencode-photography-app debug agent runtime-cleanup-coordinator
 opencode-photography-app debug agent frontend-builder
@@ -86,15 +101,12 @@ photography-orchestrator-doctor evaluate
 
 Confirm the resolved models:
 
-- `orchestrator`: `opencode-go/deepseek-v4.1-flash`, `max`
+- `orchestrator`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `platform-architect`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `frontend-builder`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `backend-builder`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `privacy-security-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
-- `repo-scout`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `qa-accessibility-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
-- `post-merge-coordinator`: `opencode-go/deepseek-v4.1-flash`, `high`
-- `ci-recovery-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `delivery-evidence-reviewer`: `opencode-go/deepseek-v4.1-flash`, `high`
 - `runtime-cleanup-coordinator`: `opencode-go/deepseek-v4.1-flash`, `high`
 
@@ -103,13 +115,9 @@ Confirm the resolved models:
 - Some repository planning snapshots still describe commit and push as
   individually approved. The user's newer standing authorization is recorded
   here and in `AGENTS.md`; only the guarded helper receives that exception.
-- The orchestrator must request approval before direct edits or non-read-only
-  shell work except the publication-phase `photography-ticket-delivery`
-  commands. It cannot mark a PR ready, merge, or invoke `complete`; those
-  operations belong only to the owner in a separate terminal after explicit
-  ticket-specific approval.
+- Direct orchestrator edits are denied. OpenCode cannot merge or use completion.
 - Builders can edit only inside the implementation worktree and cannot launch subagents.
-- Reviewers, the architect, and the scout cannot edit.
+- Reviewers, the architect, and evidence reviewer cannot edit.
 - All agents are denied external-directory access.
 - The runtime cleanup coordinator cannot edit or delegate. Inventory is
   read-only; exact process signals and Docker removals require approval, global
@@ -119,17 +127,21 @@ Confirm the resolved models:
   does not extend to any LLM agent.
 - Use high-level `gh` commands for reads. The delivery helper handles
   automatic commit, non-force push, draft PR creation, evidence, and In Review.
-- The owner runs completion in a separate terminal. The post-merge coordinator
-  verifies the result and prepares the next-ticket prompt. Handle any
-  cross-lane integration outside the helper in the owner's terminal.
+- The Python scheduler handles normal merges, cross-lane integration and completion.
 - Sharing is disabled.
-- As repository-owned test commands are introduced, add exact builder and QA allowlist entries ticket by ticket; do not replace them with a broad shell wildcard.
+- As repository-owned test commands are introduced, add exact builder allowlist entries ticket by ticket; do not replace them with a broad shell wildcard.
 
 ## Quality skills
 
 The external configuration provides:
 
 - `photo-ticket-intake`
+- `photo-repository-orientation`
+- `photo-ci-recovery`
+- `photo-change-risk`
+- `photo-verification-harness`
+- `photo-base-advance`
+- `photo-frontend-design`
 - `photo-acceptance-gate`
 - `photo-privacy-review`
 - `photo-browser-evidence`
@@ -176,7 +188,7 @@ mutation and verify unrelated resources after cleanup.
 ## Local orchestrator evaluation
 
 `photography-orchestrator-doctor validate` is a hard structural gate. It
-checks the exact eleven-agent roster and models, one-level delegation, one-writer
+checks the exact eight-agent roster and models, one-level delegation, one-writer
 permissions, external-directory denial, skill allowlists, app-only repository
 isolation, approval-gated high-level GitHub CLI mutation, direct-API denial,
 helper presence, skill metadata, and reference integrity.
@@ -185,7 +197,7 @@ helper presence, skill metadata, and reference integrity.
 quality score for trigger precision, context size, procedure, verification,
 safety, references, and UI metadata. Treat scores as maintenance signals, not
 ticket acceptance evidence. After an OpenCode upgrade, also run the resolved
-agent/model commands above and a read-only scout delegation because static
+agent/model commands above and a read-only architect delegation because static
 configuration cannot prove runtime provider behavior.
 
 ## Ticket-to-draft-PR handoff
@@ -248,23 +260,8 @@ photography-ticket-delivery mark-review \
   --verdict PASS
 ```
 
-After an In Review handoff, give the owner the exact completion command. They
-run it from the retained worktree in a separate interactive terminal:
-
-```bash
-photography-ticket-delivery complete \
-  --issue <number> \
-  --ticket <TICKET-ID> \
-  --base <main|frontend|backend> \
-  --pr <pull-request-number> \
-  --commit <accepted-40-character-sha>
-```
-
-The owner types the prompted confirmation. The helper requires the accepted
-head at merge time, verifies the normal merge, updates the evidence, moves the
-Project item to Done, and closes the app issue. Rerun the same command if
-GitHub accepted the merge but completion was interrupted. The post-merge
-coordinator verifies the result and prepares the next-ticket prompt.
+Leave a scheduled ticket in the retained worktree. The next scheduler tick
+handles normal merge and any interrupted completion without a manual prompt.
 
 When resuming, start with `photography-ticket-delivery status --issue
 <number>`. If the attestation phase is `COMMITTED_AWAITING_PUBLICATION`, rerun

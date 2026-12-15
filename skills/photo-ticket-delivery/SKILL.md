@@ -1,6 +1,6 @@
 ---
 name: photo-ticket-delivery
-description: Publish or append an exact-head amendment to a locally accepted photography-platform ticket through guarded review delivery, or complete an explicitly approved merged ticket. Use after photo-acceptance-gate returns READY_TO_PUBLISH, after a published or amended commit receives exact-head PASS, or for ticket-specific post-merge completion.
+description: Publish or append an exact-head amendment to a locally accepted photography-platform ticket through guarded review delivery, or verify a scheduled merge. Use after photo-acceptance-gate returns READY_TO_PUBLISH, after a published or amended commit receives exact-head PASS, or for ticket-specific post-merge completion.
 ---
 
 # Photo Ticket Delivery
@@ -18,7 +18,16 @@ worktree, index, namespace, or object-store environment overrides. Delivery
 attestations and the process lock live in the shared Git directory, while file,
 branch, status, staging, commit, and hook checks use the selected worktree.
 
-## Required sequence
+## Scheduled execution
+
+The scheduler supplies authenticated facts. During a scheduled local run use
+only step 3 after builder verification. Follow the exact attestation prefix in
+the task. Stop immediately afterwards. Python commissions independent reviewers,
+validates their candidate-bound reports, publishes, runs hosted checks and
+repeats final acceptance. The guarded scheduler verifies and announces the
+normal merge without requesting owner confirmation. Do not invoke completion.
+
+## Required sequence for interactive sessions
 
 1. Run the local acceptance gate. Continue only on `READY_TO_PUBLISH`.
    `FAIL` and `BLOCKED` stop delivery.
@@ -102,29 +111,17 @@ be identical. The managed comment and local state retain an append-only chain
 from the original publication through every amendment. Then run `mark-review`
 for the amended exact head.
 
-## Owner-approved merge and completion
+## Completion
 
-Give the owner this command with the exact accepted publication SHA. The owner
-runs it in a separate interactive terminal from the retained ticket worktree.
-
-```bash
-photography-ticket-delivery complete \
-  --issue <number> \
-  --ticket <TICKET-ID> \
-  --base <main|frontend|backend> \
-  --pr <pull-request-number> \
-  --commit <accepted-40-character-sha>
-```
-
-The helper prompts for confirmation, merges the accepted SHA using a normal
-merge commit, verifies ancestry, updates evidence, moves the Project item to
-Done, and closes the issue. Run the same command again to resume interrupted
-completion. The post-merge coordinator then verifies the result read-only.
+The scheduled runner verifies the accepted head, current base, required checks
+and merge parents, queues Discord, reconciles evidence, verifies issue closure
+and Project Done, and selects the next ticket. The standalone interactive
+helper is a manual fallback. Never invoke it from an OpenCode session.
 
 ## Non-negotiable boundaries
 
-- Builders edit and test. Only the orchestrator invokes `attest`, `publish`,
-  `amend`, or `mark-review`. The owner invokes `complete` from their terminal.
+- Builders edit and test. In interactive sessions the orchestrator invokes `attest`, `publish`,
+  `amend`, or `mark-review`.
 - Never stage or publish paths not covered by the attestation.
 - Never use raw `git add`, `git commit`, `git push`, `gh pr create`,
   `gh issue comment`, `gh project item-edit`, or mutating `gh api` as a
@@ -142,7 +139,6 @@ completion. The post-merge coordinator then verifies the result read-only.
 - Builders leave accepted ticket changes uncommitted. For a new remote ticket
   branch, the attested HEAD must equal `origin/<base>`; for an existing branch,
   it must equal that remote ticket head. The helper owns the next exact commit.
-- Merge, issue closure, and Done status require interactive owner confirmation.
-  Retain the ticket branch and worktree.
+- Retain the ticket branch and worktree for verification.
 - The session may run with the owner's authorized `--auto`; do not treat the
   flag as authority beyond the exact locally allowlisted helper commands.

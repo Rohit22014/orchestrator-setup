@@ -1,0 +1,4 @@
+interface:
+  display_name: "Photo CI recovery"
+  short_description: "Diagnose CI failures and define a scoped repair"
+  default_prompt: "Use $photo-ci-recovery to diagnose ci failures and define a scoped repair."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Photo Frontend design"
+  short_description: "Design and verify accessible photography journeys"
+  default_prompt: "Use $photo-frontend-design to design and verify accessible photography journeys."

@@ -5,6 +5,13 @@ description: Validate a photography-platform roadmap ticket before planning or i
 
 # Photo ticket intake
 
+During scheduled work use the scheduler's authenticated issue, Project, branch
+and hosted evidence in place of direct GitHub or fetch commands. The builder
+runs applicable verification. Read-only reviewers independently assess results
+and report missing proof. Never claim an unobserved result or mutate state.
+Python owns publication, verified merge, Discord notification and completion.
+
+
 Establish one authoritative, dependency-aware ticket brief before any writes.
 
 ## Workflow

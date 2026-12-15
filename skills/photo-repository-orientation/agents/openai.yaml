@@ -1,0 +1,4 @@
+interface:
+  display_name: "Photo Repository orientation"
+  short_description: "Map an issue to relevant code and tests"
+  default_prompt: "Use $photo-repository-orientation to map an issue to relevant code and tests."

@@ -5,6 +5,13 @@ description: Assess photography-platform ticket branches, integration branches, 
 
 # Photo integration readiness
 
+During scheduled work use the scheduler's authenticated issue, Project, branch
+and hosted evidence in place of direct GitHub or fetch commands. The builder
+runs applicable verification. Read-only reviewers independently assess results
+and report missing proof. Never claim an unobserved result or mutate state.
+Python owns publication, verified merge, Discord notification and completion.
+
+
 Prove that the selected ticket is based on the correct integration state. This is a read-only decision gate, not authorization to merge, rebase, cherry-pick, push, delete, or change remotes.
 
 ## Workflow

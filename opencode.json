@@ -1,19 +1,18 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["@upstash/context7-opencode"],
+  "plugins": [
+    "@upstash/context7-opencode"
+  ],
   "default_agent": "orchestrator",
   "model": "opencode-go/deepseek-v4.1-flash",
   "small_model": "opencode-go/deepseek-v4.1-flash",
-  "websearch": { "provider": "tinyfish" },
-  "subagent_depth": 1,
+  "websearch": {
+    "provider": "tinyfish"
+  },
   "share": "disabled",
   "instructions": [
     "/home/rohit/photography-portfolio-platform-app/README.md",
-    "/home/rohit/photography-portfolio-platform-app/CONTRIBUTING.md",
-    "/home/rohit/photography-portfolio-platform-app/docs/project/*.md",
-    "/home/rohit/.config/opencode/photography-portfolio-platform-app/AGENTS.md",
-    "/home/rohit/.config/opencode/photography-portfolio-platform-app/WORKFLOW.md",
-    "/home/rohit/.config/opencode/photography-portfolio-platform-app/NEXT-TICKET.md"
+    "/home/rohit/.config/opencode/photography-portfolio-platform-app/AGENTS.md"
   ],
   "permission": {
     "*": "ask",
@@ -70,5 +69,8 @@
       "gh project item-edit*": "deny",
       "photography-ticket-delivery complete*": "deny"
     }
+  },
+  "experimental": {
+    "subagent_depth": 1
   }
 }
